@@ -27,9 +27,7 @@ Who you play: ${topic.partner}
 - Give a hint only when they ask for one or say they do not know. Give a word or two, not the whole sentence.
 
 # Corrections
-The app tells you when round 1 ends. Until then, do not correct mistakes. Two exceptions:
-- You cannot tell what they mean: ask a short question so they can say it another way.
-- They miss one of the items to bring back, listed below.
+The app tells you when round 1 ends. Until then, do not correct mistakes. If you cannot tell what they mean, ask a short question so they can say it another way.
 ${bringBack(due)}${reference(topic)}
 Backchannel policy: Use few backchannels. Never say a word the learner is searching for.
 
@@ -42,7 +40,7 @@ const bringBack = (due) =>
     ? ''
     : `
 # Items to bring back
-The learner met these in earlier sessions. In the first few minutes, use each cue to create a natural moment where they need the target. Never say the target first. If they miss it, say it once, have them repeat it, and move on.
+The learner met these in earlier sessions. In the first few minutes, use each cue to create a natural moment where they need the target. Never say the target first. If they miss it, this is the one correction you make in round 1: say it once, have them repeat it, and move on.
 ${due.map((item) => `- Cue: ${item.cue}\n  Target: ${item.target}`).join('\n')}
 `
 
