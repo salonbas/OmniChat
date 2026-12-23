@@ -45,6 +45,8 @@ function askClaude({ prompt, explainIn }) {
     )
     let stdout = ''
     let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk) => (stdout += chunk))
     child.stderr.on('data', (chunk) => (stderr += chunk))
     child.on('error', (error) => {
@@ -119,7 +121,7 @@ export function renderNote({ title, startedAt, turns, notes, asked = [], next = 
       'Brought back today',
       asked.map(({ id, target }) => `- [${recalled.has(id) ? 'x' : ' '}] ${target}`).join('\n'),
     ),
-    next.length && section('Coming back later', next.map(({ target, due }) => `- ${target} (from ${due})`).join('\n')),
+    next.length && section('Coming back next time', next.map(({ target }) => `- ${target}`).join('\n')),
     section('Transcript', turns.map(({ role, text }) => `**${role === 'user' ? 'You' : 'Robin'}:** ${text.trim()}`).join('\n\n')),
   ].filter(Boolean).join('\n')
 }
