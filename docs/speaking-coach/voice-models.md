@@ -4,7 +4,7 @@
 
 ## 結論
 
-- 語音層用 OpenAI **GPT-Live-1.2**（`gpt-live-1.2`），每分鐘 $0.05，約 $3／小時。
+- 語音層用 OpenAI **GPT-Live-1.2**（`gpt-live-1.2`），每分鐘 $0.05，約 $3／小時。這是語音 session 的錢；GPT-Live 的 backend 模型另外計費，這個 app 不用 backend。
 - 糾錯筆記用 **Claude**（`claude-opus-5-6`）。
 - Claude 目前沒有即時語音 API：官方模型總表寫的是「text and image input, text output」，文件索引裡也沒有語音端點。
 
@@ -13,7 +13,7 @@
 1. 全雙工，邊聽邊講，可以打斷。OpenAI 的語音總覽把它列為新語音應用的起點。
 2. 瀏覽器走 WebRTC，收音、回音消除、播放都由瀏覽器處理。本機 server 只要轉一次 SDP，key 不會進瀏覽器。
 3. `speech_eagerness: "low"` 讓使用者有時間想。官方 prompt 指南有語言家教的範例。
-4. 中途可以用 `session.instructions.append` 換指令，適合「先聊、再糾錯、再講一次」的流程。
+4. 中途可以用 `session.instructions.append` 追加指令，適合「先聊、再糾錯、再講一次」的流程。
 
 ## 比較
 
@@ -27,6 +27,7 @@
 | Google Gemini Live 1 | 輸入 $0.005、輸出 $0.018／分鐘 | 約 $0.84 起（估算） | 支援，非全雙工 | 自動或手動 VAD | 雙方 | WebRTC |
 | Google Gemini Live Duplex 1 | $0.09／分鐘，待機 $0.02 | $5.40 | 全雙工 | 連續收聽，沒有分輪 | 雙方 | WebRTC |
 
+- GPT-Live 與 Muse 的金額都不含 backend 模型與工具費用。
 - **延遲**：讀過的官方頁都沒有給端到端毫秒數，所以不列。要比就要拿 key 實測。
 - GPT-Realtime-2.1 的估算：雙方各講 30 分鐘，使用者 600 tokens／分鐘、模型 1,200 tokens／分鐘，共 $2.88；再加約 4M 快取輸入 tokens（$0.40／1M）。實際會隨輪數變動。
 - Gemini Live 1 的估算：整小時收音加上模型講 30 分鐘，沒算歷史 context。
@@ -34,7 +35,7 @@
 - Nova 2.5 Sonic 的功能欄取自 Nova 2 Sonic 的使用手冊，2.5 沒有另外找到功能頁。
 - Google 兩款只列入比較，不當預設。
 
-**想省錢的備選是 Muse Realtime Voice**：便宜 60%，但 2026 年 12 月才開放，而且要自己寫音訊轉送。語音層是可替換的 adapter，之後要換不必動陪練邏輯。
+**想省錢的備選是 Muse Realtime Voice**：每分鐘比 GPT-Live 講話時便宜 60%（GPT-Live 待機時兩者同價），但不是全雙工，而且要自己寫音訊轉送。語音層是可替換的 adapter，之後要換不必動陪練邏輯。
 
 ## 官方來源
 
