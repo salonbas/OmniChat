@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OmniChat Coach</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <p id="demo" hidden>
+      <strong>Demo.</strong> Robin reads a fixed script. Your words are not recognized: the captions are sample lines that move when you speak.
+    </p>
+
+    <main id="setup">
+      <h1>Talk with Robin</h1>
+      <p class="lead">Talk it through once, fix a few things, then tell it again. Your notes come back next time.</p>
+      <form>
+        <fieldset id="topics">
+          <legend>What do you want to do?</legend>
+        </fieldset>
+        <div class="choices">
+          <label>Level <select name="level"></select></label>
+          <label>
+            Length
+            <select name="minutes">
+              <option value="5">5 minutes</option>
+              <option value="10" selected>10 minutes</option>
+              <option value="20">20 minutes</option>
+            </select>
+          </label>
+        </div>
+        <p id="due"></p>
+        <button class="primary">Start talking</button>
+        <p class="error" role="alert"></p>
+      </form>
+    </main>
+
+    <main id="talk" hidden>
+      <header>
+        <h1></h1>
+        <p class="lead"></p>
+        <ol id="phases"></ol>
+      </header>
+      <ol id="transcript"></ol>
+      <footer>
+        <p id="status" role="status"></p>
+        <button id="next"></button>
+        <button id="end" class="primary">Finish</button>
+      </footer>
+    </main>
+
+    <main id="notes" hidden>
+      <h1></h1>
+      <p class="lead"></p>
+      <button id="retry" class="primary" hidden>Try writing the notes again</button>
+      <div id="review"></div>
+      <button id="again" hidden>Start another conversation</button>
+    </main>
+  </body>
+</html>
