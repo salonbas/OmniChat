@@ -13,13 +13,18 @@ test('停下來想很久再接著講，仍是同一段', () => {
 })
 
 test('對方在講到一半時應一聲，不切斷正在講的人', () => {
-  const turns = group(['user', 'I missed', 0, 900], ['assistant', 'Mm-hm.', 800, 1100], ['user', ' the bus', 1200, 1900])
+  const turns = group(['user', 'I missed', 0, 900], ['assistant', 'Mm-hm.', 800, 1100], ['user', ' the bus', 1000, 1900])
   assert.deepEqual(turns, ['user: I missed the bus', 'assistant: Mm-hm.'])
 })
 
 test('對方問一句、馬上回答，算兩段', () => {
   const turns = group(['user', 'I went home.', 0, 3000], ['assistant', 'Why?', 3300, 3700], ['user', ' Because I was tired.', 4200, 6000])
   assert.deepEqual(turns, ['user: I went home.', 'assistant: Why?', 'user: Because I was tired.'])
+})
+
+test('短短打斷一下，AI 很快接話，仍是新的一段', () => {
+  const turns = group(['assistant', 'So what did', 0, 1000], ['user', 'Wait.', 800, 1400], ['assistant', 'Sorry, go ahead.', 1700, 2500])
+  assert.deepEqual(turns, ['assistant: So what did', 'user: Wait.', 'assistant: Sorry, go ahead.'])
 })
 
 test('打斷之後，AI 的下一句是新的一段', () => {
