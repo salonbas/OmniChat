@@ -88,6 +88,8 @@ async function startTalk() {
     ended = true
     clearInterval(timer)
     removeEventListener('beforeunload', keepPage)
+    $('#next').hidden = true
+    $('#status').textContent = 'Finishing…'
     await voice?.stop()
     await openNotes(session, transcript.turns())
   }

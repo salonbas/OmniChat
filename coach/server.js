@@ -178,6 +178,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // 示範台詞產生的回收項目另外放，不能混進真的練習紀錄。
   const dir = live ? values.dir : join(values.dir, 'demo')
   createCoach({ dir, topicsDir: values.topics, live, explainIn: values['explain-in'] }).listen(Number(values.port), '127.0.0.1', () =>
-    console.log(`Open http://localhost:${values.port}${live ? '' : ' (demo: no OPENAI_API_KEY)'}`),
+    console.log(`Open http://localhost:${values.port}${live ? '' : ' (demo)'}`),
   )
 }

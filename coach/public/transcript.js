@@ -14,9 +14,9 @@ export function createTranscript() {
         const latest = turns.at(-1)
         const mine = turns.findLast((turn) => turn.role === role)
         const paused = mine && startMs - mine.endMs >= PAUSE_MS
-        // 對方在我講到一半時開口，我沒停、他也還沒講完，才算同一段。其他情況都是新的一段。
-        const together =
-          mine && !paused && latest.startMs < mine.endMs + TOUCHING_MS && startMs < latest.endMs + TOUCHING_MS
+        // 對方在我講到一半時開口，而我沒停下來等他講完，才算同一段。其他情況都是新的一段。
+        const keptTalking = mine && !paused && (startMs < latest.endMs + TOUCHING_MS || mine.endMs > latest.endMs)
+        const together = keptTalking && latest.startMs < mine.endMs + TOUCHING_MS
         if (mine && (mine === latest || together)) {
           mine.text += paused && !/\s$/.test(mine.text) && !/^\s/.test(delta) ? ` ${delta}` : delta
           mine.endMs = Math.max(mine.endMs, endMs)
