@@ -35,7 +35,7 @@
 - Nova 2.5 Sonic 的功能欄取自 Nova 2 Sonic 的使用手冊，2.5 沒有另外找到功能頁。
 - Google 兩款只列入比較，不當預設。
 
-**想省錢的備選是 Muse Realtime Voice**：每分鐘比 GPT-Live 講話時便宜 60%（GPT-Live 待機時兩者同價），但不是全雙工，而且要自己寫音訊轉送。語音層是可替換的 adapter，之後要換不必動陪練邏輯。
+**想省錢的備選是 Muse Realtime Voice**：每分鐘比 GPT-Live 便宜 60%（GPT-Live 要另外設定待機，閒置時才降到同價的 $0.02），但不是全雙工，而且要自己寫音訊轉送。語音層是可替換的 adapter，之後要換不必動陪練邏輯。
 
 ## 官方來源
 
