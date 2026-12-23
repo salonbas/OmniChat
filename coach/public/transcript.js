@@ -1,28 +1,27 @@
-// 停頓比這短就算還在講。對方中途應一聲「mm-hm」不會把句子切成兩段。
-const SHORT_GAP_MS = 1500
+const SHORT_GAP_MS = 1000
 
-/** 語音服務只給零碎的文字和時間，沒有「講完了」的事件，到達順序也不等於講話順序，所以照時間分段。 */
+/** 語音服務只給零碎的文字和時間，沒有「講完了」的事件，到達順序也不等於講話順序，所以每次都照時間重新分段。 */
 export function createTranscript() {
   const pieces = []
   return {
-    add({ role, delta, startMs, endMs }) {
-      const last = pieces.findLast((piece) => piece.role === role)
-      if (last && startMs - last.endMs < SHORT_GAP_MS) {
-        last.text += delta
-        last.endMs = Math.max(last.endMs, endMs)
-      } else {
-        pieces.push({ role, text: delta, startMs, endMs })
-      }
-    },
+    add: (piece) => pieces.push(piece),
 
     turns() {
       const turns = []
-      for (const { role, text } of pieces.toSorted((a, b) => a.startMs - b.startMs)) {
-        const previous = turns.at(-1)
-        if (previous?.role === role) previous.text = `${previous.text.trimEnd()} ${text.trimStart()}`
-        else turns.push({ role, text })
+      for (const { role, delta, startMs, endMs } of pieces.toSorted((a, b) => a.startMs - b.startMs)) {
+        const latest = turns.at(-1)
+        const mine = turns.findLast((turn) => turn.role === role)
+        // 兩人同時講話就各自接續，例如對方在我講到一半時應一聲「mm-hm」。
+        const overlapped = mine && latest.startMs < mine.endMs && startMs - mine.endMs < SHORT_GAP_MS
+        if (mine && (mine === latest || overlapped)) {
+          const spaced = /\s$/.test(mine.text) || /^\s/.test(delta) || startMs - mine.endMs < SHORT_GAP_MS
+          mine.text += spaced ? delta : ` ${delta}`
+          mine.endMs = Math.max(mine.endMs, endMs)
+        } else {
+          turns.push({ role, text: delta, startMs, endMs })
+        }
       }
-      return turns
+      return turns.map(({ role, text }) => ({ role, text: text.trim() }))
     },
   }
 }

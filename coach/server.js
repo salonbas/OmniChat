@@ -31,9 +31,17 @@ async function readJson(request) {
     chunks.push(chunk)
   }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return { ...JSON.parse(Buffer.concat(chunks).toString('utf8')) }
   } catch {
     throw new HttpError(400, 'Request is not valid JSON')
+  }
+}
+
+async function readPublic(file) {
+  try {
+    return await readFile(join(PUBLIC_DIR, file))
+  } catch (error) {
+    throw error.code === 'ENOENT' ? new HttpError(404, 'Not found') : error
   }
 }
 
@@ -129,11 +137,10 @@ export function createCoach({ dir, topicsDir, writer = 'demo', explainIn, now = 
 
       const file = pathname === '/' ? 'index.html' : pathname.slice(1)
       if (!/^(\w[\w-]*\/)?\w[\w-]*\.(html|js|css)$/.test(file)) throw new HttpError(404, 'Not found')
-      reply(200, MIME[extname(file)], await readFile(join(PUBLIC_DIR, file)))
+      reply(200, MIME[extname(file)], await readPublic(file))
     } catch (error) {
-      const status = error.status ?? (error.code === 'ENOENT' ? 404 : 500)
-      if (status === 500) console.error(error)
-      reply(status, 'application/json', JSON.stringify({ error: status === 404 ? 'Not found' : error.message }))
+      if (!error.status) console.error(error)
+      reply(error.status ?? 500, 'application/json', JSON.stringify({ error: error.message }))
     }
   })
 }
