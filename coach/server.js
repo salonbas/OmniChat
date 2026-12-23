@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import { homedir } from 'node:os'
@@ -6,6 +7,7 @@ import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { renderNote, writeNotes } from './lib/notes.js'
+import { openLiveSession } from './lib/openai-live.js'
 import { LEVELS, buildPlan } from './lib/plan.js'
 import { pickDue, reschedule } from './lib/recycle.js'
 import { openStore } from './lib/store.js'
@@ -53,7 +55,9 @@ const readTurns = (turns) => {
   return turns.filter((turn) => turn.text.trim())
 }
 
-export function createCoach({ dir, topicsDir, writer = 'demo', explainIn, now = () => new Date() }) {
+/** live 是 { key, baseUrl }。沒給就用示範語音。 */
+export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : 'demo', explainIn, now = () => new Date() }) {
+  const voice = live ? 'openai-live' : 'mock'
   const store = openStore(dir)
   const sessions = new Map()
 
@@ -61,7 +65,7 @@ export function createCoach({ dir, topicsDir, writer = 'demo', explainIn, now = 
     async 'GET /api/setup'() {
       const [topics, items] = await Promise.all([loadTopics(topicsDir), store.readItems()])
       return {
-        voice: 'mock',
+        voice,
         topics: topics.map(({ id, title, goal }) => ({ id, title, goal })),
         levels: Object.keys(LEVELS),
         dueCount: pickDue(items, now()).length,
@@ -78,7 +82,17 @@ export function createCoach({ dir, topicsDir, writer = 'demo', explainIn, now = 
       const { phases, ...plan } = buildPlan({ topic, level, due: asked, minutes })
       const id = randomUUID()
       sessions.set(id, { topic, asked, plan, startedAt: now() })
-      return { id, voice: 'mock', topic: topic.title, goal: topic.goal, phases, asked }
+      return { id, voice, topic: topic.title, goal: topic.goal, phases, asked }
+    },
+
+    async 'POST /api/sessions/:id/connect'({ sdp }, id) {
+      if (!live) throw new HttpError(409, 'No API key is set')
+      if (typeof sdp !== 'string' || !sdp.trim()) throw new HttpError(400, 'An SDP offer is required')
+      try {
+        return { sdp: await openLiveSession({ ...live, plan: sessions.get(id).plan, sdp }) }
+      } catch (error) {
+        throw new HttpError(502, error.message)
+      }
     },
 
     async 'POST /api/sessions/:id/finish'({ turns: rawTurns }, id) {
@@ -146,15 +160,24 @@ export function createCoach({ dir, topicsDir, writer = 'demo', explainIn, now = 
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const home = join(homedir(), '.config/omnichat')
   const { values } = parseArgs({
     options: {
       port: { type: 'string', default: '4173' },
-      dir: { type: 'string', default: join(homedir(), '.config/omnichat/coach') },
+      dir: { type: 'string', default: join(home, 'coach') },
       topics: { type: 'string' },
+      'explain-in': { type: 'string', default: 'Traditional Chinese' },
+      demo: { type: 'boolean', default: false },
     },
   })
+  const keyFile = join(home, 'coach.env')
+  if (existsSync(keyFile)) process.loadEnvFile(keyFile)
+  const { OPENAI_API_KEY: key, OPENAI_BASE_URL: baseUrl } = process.env
+  const live = key && !values.demo ? { key, baseUrl } : undefined
+
   // 示範台詞產生的回收項目另外放，不能混進真的練習紀錄。
-  createCoach({ dir: join(values.dir, 'demo'), topicsDir: values.topics }).listen(Number(values.port), '127.0.0.1', () =>
-    console.log(`Open http://localhost:${values.port}`),
+  const dir = live ? values.dir : join(values.dir, 'demo')
+  createCoach({ dir, topicsDir: values.topics, live, explainIn: values['explain-in'] }).listen(Number(values.port), '127.0.0.1', () =>
+    console.log(`Open http://localhost:${values.port}${live ? '' : ' (demo: no OPENAI_API_KEY)'}`),
   )
 }
