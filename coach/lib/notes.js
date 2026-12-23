@@ -40,15 +40,18 @@ function askClaude({ prompt, explainIn }) {
         '-p', '--model', MODEL, '--safe-mode', '--tools', '', '--no-session-persistence',
         '--output-format', 'json', '--json-schema', JSON.stringify(SCHEMA), '--system-prompt', system(explainIn),
       ],
-      { cwd: tmpdir(), timeout: TIMEOUT_MS },
+      // spawn 的 timeout 在指令不存在時不會清掉計時器，程序會多留三分鐘。
+      { cwd: tmpdir(), signal: AbortSignal.timeout(TIMEOUT_MS) },
     )
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk) => (stdout += chunk))
     child.stderr.on('data', (chunk) => (stderr += chunk))
-    child.on('error', (error) =>
-      reject(error.code === 'ENOENT' ? new Error('The claude command was not found. Install Claude Code first.') : error),
-    )
+    child.on('error', (error) => {
+      if (error.code === 'ENOENT') return reject(new Error('The claude command was not found. Install Claude Code first.'))
+      if (error.name === 'AbortError') return reject(new Error('Claude took too long to write the notes.'))
+      reject(error)
+    })
     child.on('close', (code) => {
       try {
         const result = JSON.parse(stdout)
