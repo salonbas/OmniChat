@@ -1,6 +1,5 @@
-import { spawn } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { FIXES } from '../public/voices/mock-script.js'
+import { runClaude } from './claude.js'
 
 const MODEL = 'claude-opus-5-6'
 const TIMEOUT_MS = 180_000
@@ -32,40 +31,17 @@ The transcript comes from speech recognition. Ignore punctuation, capital letter
 - cue (for corrections and chunks): one English question or situation that makes the learner need the target. It must not contain the target.
 - recycled: one entry for every item in items_to_check. "recalled" is true only if the learner said the target, or something equally natural with the same meaning, before the partner said it.`
 
-function askClaude({ prompt, explainIn }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      'claude',
-      [
-        '-p', '--model', MODEL, '--safe-mode', '--tools', '', '--no-session-persistence',
-        '--output-format', 'json', '--json-schema', JSON.stringify(SCHEMA), '--system-prompt', system(explainIn),
-      ],
-      // spawn 的 timeout 在指令不存在時不會清掉計時器，程序會多留三分鐘。
-      { cwd: tmpdir(), signal: AbortSignal.timeout(TIMEOUT_MS) },
-    )
-    let stdout = ''
-    let stderr = ''
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk) => (stdout += chunk))
-    child.stderr.on('data', (chunk) => (stderr += chunk))
-    child.on('error', (error) => {
-      if (error.code === 'ENOENT') return reject(new Error('The claude command was not found. Install Claude Code first.'))
-      if (error.name === 'AbortError') return reject(new Error('Claude took too long to write the notes.'))
-      reject(error)
-    })
-    child.on('close', (code) => {
-      try {
-        const result = JSON.parse(stdout)
-        if (result.is_error || !result.structured_output) throw new Error(result.result || 'no structured output')
-        resolve(result.structured_output)
-      } catch (error) {
-        reject(new Error(`Claude could not write the notes (exit ${code}): ${stderr.trim() || error.message}`))
-      }
-    })
-    child.stdin.on('error', () => {})
-    child.stdin.end(prompt)
+async function askClaude({ prompt, explainIn }) {
+  const { structured_output: notes } = await runClaude({
+    task: 'write the notes',
+    model: MODEL,
+    system: system(explainIn),
+    prompt,
+    args: ['--json-schema', JSON.stringify(SCHEMA)],
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   })
+  if (!notes) throw new Error('Claude could not write the notes: no structured output')
+  return notes
 }
 
 const words = (value) => ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `

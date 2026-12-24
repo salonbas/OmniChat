@@ -2,32 +2,42 @@
 
 Practice spoken English with a voice partner that runs on your own computer. Talk about something once, fix a few things, tell it again, and get notes. What you missed comes back in the next conversation.
 
-Needs Node 22 or later and Chrome. There is nothing to install.
+Needs Node 22 or later and Chrome. There are no packages to install.
 
 ```bash
 node coach/server.js
 ```
 
-Open http://localhost:4173 and allow the microphone. Headphones help: the partner stops when it hears you.
+Open http://localhost:4173 and allow the microphone.
 
-Without an API key this is a **demo**: Robin reads a fixed script and your words are not recognized. Add `--demo` to get the demo even when a key is set.
+## What you need
 
-## Talk for real
+No API key. Chrome turns your speech into text and reads Robin's lines aloud. Claude decides what Robin says and writes your notes.
 
-1. Create an [OpenAI API key](https://platform.openai.com/api-keys). The voice is `gpt-live-1.2`, $0.05 a minute, so a 10-minute conversation is about $0.55 with the wrap-up.
+Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in once by running `claude`. Every reply uses your Claude plan.
+
+- **It takes turns.** Robin answers four to five seconds after you stop, so you have time to think. The microphone is off while Robin talks: press **Cut in** to interrupt.
+- **Where your words go.** Chrome sends your voice to Google to recognize it, and Robin's lines to Google to read them. The transcript goes to Claude.
+
+To look around without Claude, add `--demo`: Robin reads a fixed script and your words are not recognized.
+
+## A faster voice (optional)
+
+With an OpenAI key the voice is `gpt-live-1.2`. It listens while it talks, so you can interrupt by speaking. It costs $0.05 a minute, about $0.55 for a 10-minute conversation with the wrap-up.
+
+1. Create an [OpenAI API key](https://platform.openai.com/api-keys).
 2. Save it outside this repository, in `~/.config/omnichat/coach.env`:
    ```
    OPENAI_API_KEY=sk-...
    ```
    Then `chmod 600 ~/.config/omnichat/coach.env`. Setting the environment variable works too.
-3. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in once by running `claude`. It writes your notes.
-4. Start it the same way: `node coach/server.js`
+3. Start it the same way. The coach uses OpenAI whenever a key is set.
 
 `OPENAI_BASE_URL` is read from the same two places. When it is set, the coach sends your API key and starts the conversation there instead of at `https://api.openai.com/v1`. If you set it for another tool, start the coach with `env -u OPENAI_BASE_URL node coach/server.js`.
 
-> The voice has been tested with the documented message format and a local stand-in, not with the real OpenAI service.
+> This voice has been tested with the documented message format and a local stand-in, not with the real OpenAI service.
 
-Your voice goes to OpenAI while you talk, and the transcript goes to Claude for the notes. The key stays in the local server and is never sent to the browser.
+Use headphones, because this voice stops when it hears you. Your voice goes to OpenAI instead of Google. The key stays in the local server and is never sent to the browser.
 
 ## How a conversation goes
 
@@ -60,7 +70,7 @@ The browser only allows the microphone on `localhost`. To use a coach that runs 
 
 ## Another voice service
 
-A voice is one file in `public/voices/` that exports `connect(session, { onTranscript, onStatus, onClosed })` and returns `{ steer(phase), stop() }`. Call `onClosed(reason)` when the service ends the conversation: the page shows the reason above the notes. [mock.js](public/voices/mock.js) is the smallest example, [openai-live.js](public/voices/openai-live.js) is a real one.
+A voice is one file in `public/voices/` that exports `connect(session, { onTranscript, onStatus, onClosed })` and returns `{ steer(phase), stop() }`. Call `onClosed(reason)` when the service ends the conversation: the page shows the reason above the notes. [mock.js](public/voices/mock.js) is the smallest example. [browser.js](public/voices/browser.js) and [openai-live.js](public/voices/openai-live.js) are real ones.
 
 ## Tests
 

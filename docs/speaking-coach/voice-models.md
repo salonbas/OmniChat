@@ -4,6 +4,8 @@
 
 ## 結論
 
+- **預設不用 key**：Chrome 辨識與朗讀，Claude（`claude-sonnet-5-6`，走已登入的 Claude Code）想 Robin 的下一句。2026-12-24 用真的服務實測，講完到 Robin 開口約 4～5 秒，而且要輪流講。
+- 有 OpenAI key 時才用下面的 GPT-Live，換到的是全雙工與較短的等待。
 - 語音層用 OpenAI **GPT-Live-1.2**（`gpt-live-1.2`），每分鐘 $0.05，約 $3／小時。這是語音 session 的錢；GPT-Live 的 backend 模型另外計費，這個 app 不用 backend。
 - 糾錯筆記用 **Claude**（`claude-opus-5-6`）。
 - Claude 目前沒有即時語音 API：官方模型總表寫的是「text and image input, text output」，文件索引裡也沒有語音端點。

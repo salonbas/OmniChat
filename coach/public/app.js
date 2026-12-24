@@ -89,15 +89,18 @@ async function startTalk() {
     clearInterval(timer)
     removeEventListener('beforeunload', keepPage)
     $('#next').hidden = true
+    $('#cut').hidden = true
     $('#status').textContent = 'Finishing…'
     await voice?.stop()
     await openNotes(session, transcript.turns(), reason)
   }
 
   voice = await connect(session, {
-    onStatus: (status) => {
+    onStatus: (status, cutIn) => {
       $('#status').textContent = STATUS[status]
       $('#status').className = status
+      $('#cut').hidden = !cutIn
+      $('#cut').onclick = cutIn
     },
     onTranscript: (piece) => {
       transcript.add(piece)
