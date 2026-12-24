@@ -39,7 +39,12 @@ test('引文略過 um 與連續重複的字，仍算學習者講過', async () =
     { role: 'user', text: 'Um, last weekend I, um, I go to the the mountain.' },
     { role: 'user', text: 'I want to, uh, I want to see the summer view.' },
   ]
-  const quotes = ['Last weekend, I go to the mountain', 'Last weekend I, um, I go', 'the mountain. I want to see the summer view']
+  const quotes = [
+    'Last weekend, I go to the mountain',
+    'Last weekend I, um, I go',
+    'the mountain. I want to see the summer view',
+    'want to, uh, I want to see',
+  ]
   assert.deepEqual((await quoted(quotes, transcript)).map(({ said }) => said), quotes)
 })
 

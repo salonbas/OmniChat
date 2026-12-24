@@ -66,20 +66,25 @@ function askClaude({ prompt, explainIn }) {
   })
 }
 
-// 模型引用時常省略 um 與連續重複的字（I go, I go to），兩邊都拿掉再比。
-const words = (value) =>
-  ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+const plain = (value) => ` ${value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+const withoutRepeats = (value) =>
+  plain(value)
     .replace(/ (?:u[hm]+|er+m*|h?mm+)(?= )/g, '')
     .replace(/((?: \S+){1,3}?)(?=\1 )/g, '')
-const learnerText = (turns) => words(turns.filter((turn) => turn.role === 'user').map((turn) => turn.text).join(' '))
+
+/** 模型引用時常省略 um 與連續重複的字（I go, I go to），所以原文對不到時，兩邊都拿掉再比一次。 */
+const learnerSaid = (turns) => {
+  const text = turns.filter((turn) => turn.role === 'user').map((turn) => turn.text).join(' ')
+  return (quote) => [plain, withoutRepeats].some((form) => form(text).includes(form(quote)))
+}
 
 const demoNotes = ({ asked, turns }) => {
-  const said = learnerText(turns)
+  const said = learnerSaid(turns)
   return {
     summary: 'Demo notes. They come from a fixed script, not from a model.',
     ...FIXES,
-    corrections: FIXES.corrections.filter((entry) => said.includes(words(entry.said))),
-    recycled: asked.map(({ id, target }) => ({ id, recalled: said.includes(words(target)) })),
+    corrections: FIXES.corrections.filter((entry) => said(entry.said)),
+    recycled: asked.map(({ id, target }) => ({ id, recalled: said(target) })),
   }
 }
 
@@ -96,9 +101,9 @@ export async function writeNotes({ writer, topic, asked, turns, explainIn }) {
           }),
         })
   // 對不到的可能只是模型改寫了引文，照樣給學習者看；但也可能不是他講過的，所以不排進回收。
-  const said = learnerText(turns)
+  const said = learnerSaid(turns)
   const corrections = notes.corrections.map((entry) =>
-    said.includes(words(entry.said)) ? entry : { ...entry, said: `${entry.said} (not your exact words)`, unmatched: true },
+    said(entry.said) ? entry : { ...entry, said: `${entry.said} (not your exact words)`, unmatched: true },
   )
   return { ...notes, corrections }
 }
