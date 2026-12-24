@@ -57,6 +57,8 @@ footer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; pad
 #status.learner::before { background: var(--accent); }
 #status.robin::before { background: var(--text); }
 
+.ended { margin: 1rem 0 0; padding: 0.75rem 1rem; border-left: 3px solid var(--accent); background: var(--panel); }
+.ended:empty { display: none; }
 #review ul { display: grid; gap: 0.625rem; margin: 0; padding: 0; list-style: none; }
 #review li { display: grid; gap: 0.125rem; padding: 0.75rem 1rem; border-radius: 0.5rem; background: var(--panel); }
 #review del { color: var(--quiet); text-decoration-color: var(--error); }
