@@ -29,7 +29,7 @@ export function reschedule({ items, asked, notes, now }) {
 
   const known = new Set(kept.map((item) => item.target.toLowerCase()))
   const fresh = [
-    ...notes.corrections.slice(0, NEW_PER_KIND).map(({ better, cue }) => ({ target: better, cue })),
+    ...notes.corrections.filter(({ unmatched }) => !unmatched).slice(0, NEW_PER_KIND).map(({ better, cue }) => ({ target: better, cue })),
     ...notes.chunks.slice(0, NEW_PER_KIND).map(({ chunk, cue }) => ({ target: chunk, cue })),
   ].flatMap(({ target, cue }) => {
     if (known.has(target.toLowerCase())) return []
