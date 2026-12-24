@@ -23,6 +23,8 @@ Without an API key this is a **demo**: Robin reads a fixed script and your words
 3. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in once by running `claude`. It writes your notes.
 4. Start it the same way: `node coach/server.js`
 
+`OPENAI_BASE_URL` is read from the same two places. When it is set, the coach sends your API key and starts the conversation there instead of at `https://api.openai.com/v1`. If you set it for another tool, start the coach with `env -u OPENAI_BASE_URL node coach/server.js`.
+
 > The voice has been tested with the documented message format and a local stand-in, not with the real OpenAI service.
 
 Your voice goes to OpenAI while you talk, and the transcript goes to Claude for the notes. The key stays in the local server and is never sent to the browser.
@@ -58,7 +60,7 @@ The browser only allows the microphone on `localhost`. To use a coach that runs 
 
 ## Another voice service
 
-A voice is one file in `public/voices/` that exports `connect(session, { onTranscript, onStatus, onClosed })` and returns `{ steer(phase), stop() }`. [mock.js](public/voices/mock.js) is the smallest example, [openai-live.js](public/voices/openai-live.js) is a real one.
+A voice is one file in `public/voices/` that exports `connect(session, { onTranscript, onStatus, onClosed })` and returns `{ steer(phase), stop() }`. Call `onClosed(reason)` when the service ends the conversation: the page shows the reason above the notes. [mock.js](public/voices/mock.js) is the smallest example, [openai-live.js](public/voices/openai-live.js) is a real one.
 
 ## Tests
 

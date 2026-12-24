@@ -16,6 +16,9 @@ export async function openLiveSession({ key, baseUrl = 'https://api.openai.com/v
       transport: { type: 'webrtc', sdp },
     }),
     signal: AbortSignal.timeout(20_000),
+  }).catch((error) => {
+    const code = error.cause?.code ?? error.name
+    throw new Error(`Could not reach OpenAI (${code}). Check your internet connection, and OPENAI_BASE_URL if you set it.`)
   })
   if (response.status === 401) throw new Error('OpenAI rejected the API key. Check OPENAI_API_KEY.')
   const result = await response.json().catch(() => undefined)

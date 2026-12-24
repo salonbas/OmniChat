@@ -6,6 +6,13 @@ const SPEAKERS = {
   'session.output_transcript.delta': { role: 'assistant', status: 'robin' },
 }
 
+// https://developers.openai.com/api/docs/guides/live-conversations#usage-and-graceful-close
+const ENDED = {
+  expired: 'OpenAI ended the conversation: it reached the time limit.',
+  content: 'OpenAI ended the conversation: its safety filter stopped it.',
+  connection_lost: 'The conversation ended early: the connection to OpenAI was lost.',
+}
+
 function within(promise, ms, message) {
   let timer
   const timeout = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(message)), ms)))
@@ -32,22 +39,22 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
     closed.resolve()
   }
   // 沒收到 session.closed 就斷線時也要收尾，否則畫面會停在對話中。
-  const lost = () => {
+  const lost = (reason) => {
     if (released) return
     release()
-    if (isStarted) onClosed()
+    if (isStarted) onClosed(ENDED[reason] ?? `OpenAI ended the conversation early (${reason}).`)
     else started.reject(new Error('The voice connection closed before it started.'))
   }
 
   peer.ontrack = ({ track }) => {
     speaker.srcObject = new MediaStream([track])
   }
-  peer.onconnectionstatechange = () => peer.connectionState === 'failed' && lost()
+  peer.onconnectionstatechange = () => peer.connectionState === 'failed' && lost('connection_lost')
   for (const track of microphone.getAudioTracks()) peer.addTrack(track, microphone)
 
   const events = peer.createDataChannel('oai-events')
   const send = (event) => events.readyState === 'open' && events.send(JSON.stringify(event))
-  events.onclose = lost
+  events.onclose = () => lost('connection_lost')
   events.onmessage = ({ data }) => {
     const event = JSON.parse(data)
     const speaking = SPEAKERS[event.type]
@@ -60,7 +67,7 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
       isStarted = true
       started.resolve()
     } else if (event.type === 'session.closed') {
-      lost()
+      lost(event.reason)
     } else if (event.type === 'session.delegation.created') {
       // 指示已要求不要委派。萬一還是發生，不回覆的話它會一直等結果。
       send({

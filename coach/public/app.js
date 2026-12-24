@@ -83,7 +83,7 @@ async function startTalk() {
     if (seconds <= 0) return advance()
     $('#phases .current time').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
   }
-  const end = async () => {
+  const end = async (reason = '') => {
     if (ended) return
     ended = true
     clearInterval(timer)
@@ -91,7 +91,7 @@ async function startTalk() {
     $('#next').hidden = true
     $('#status').textContent = 'Finishing…'
     await voice?.stop()
-    await openNotes(session, transcript.turns())
+    await openNotes(session, transcript.turns(), reason)
   }
 
   voice = await connect(session, {
@@ -113,15 +113,16 @@ async function startTalk() {
   tick()
   timer = setInterval(tick, 500)
   $('#next').onclick = advance
-  $('#end').onclick = end
+  $('#end').onclick = () => end()
   show('talk')
 }
 
 // 結束前逐字稿只在這個頁面裡，誤關就沒了。
 const keepPage = (event) => event.preventDefault()
 
-async function openNotes(session, turns) {
+async function openNotes(session, turns, reason) {
   $('#notes h1').textContent = session.topic
+  $('#notes .ended').textContent = reason
   $('#notes .lead').textContent = 'Writing your notes…'
   $('#review').replaceChildren()
   $('#retry').hidden = true
@@ -134,7 +135,7 @@ async function openNotes(session, turns) {
   } catch (error) {
     $('#notes .lead').textContent = error.message
     $('#retry').hidden = !turns.some(({ role }) => role === 'user')
-    $('#retry').onclick = () => openNotes(session, turns)
+    $('#retry').onclick = () => openNotes(session, turns, reason)
   }
   $('#again').hidden = false
 }

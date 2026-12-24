@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { FIXES, LINES } from '../public/voices/mock-script.js'
 import { createCoach } from '../server.js'
@@ -68,6 +68,27 @@ test('寫筆記失敗時逐字稿還在，回收清單不動，可以用同一�
   await assert.rejects(readFile(join(dir, 'recycle.json')), { code: 'ENOENT' })
 
   assert.equal((await finish()).status, 502)
+})
+
+test('同一場對話同時結算兩次，只寫一次筆記、只排一次回收', async (t) => {
+  const dir = await tempDir()
+  await writeFile(join(dir, 'recycle.json'), JSON.stringify([{ id: 'old', target: 'worth it', cue: 'c', hits: 0, due: '2026-01-01' }]))
+  const output = { structured_output: { summary: 's', corrections: [], chunks: [], recycled: [{ id: 'old', recalled: true }] } }
+  await writeFile(join(dir, 'claude'), `#!/bin/sh\ncat > /dev/null\necho x >> "${dir}/calls"\nsleep 0.2\necho '${JSON.stringify(output)}'\n`)
+  await chmod(join(dir, 'claude'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}${delimiter}${path}`
+  t.after(() => (process.env.PATH = path))
+
+  const { call, begin } = await start(t, { dir, writer: 'claude', explainIn: 'English' })
+  const { id } = await begin()
+  const finish = () => call('POST', `/api/sessions/${id}/finish`, { body: { turns: talk('It was worth it') } })
+  const [one, two] = await Promise.all([finish(), finish()])
+  assert.equal(await readFile(join(dir, 'calls'), 'utf8'), 'x\n')
+  assert.deepEqual([one.status, two.status], [200, 200])
+  assert.deepEqual(one.json(), two.json())
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'recycle.json'), 'utf8')).map(({ hits }) => hits), [1])
+  assert.equal((await finish()).status, 404)
 })
 
 test('其他網站不能透過瀏覽器使用這個 server', async (t) => {
