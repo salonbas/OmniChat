@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, parseEnv } from 'node:util'
 import { renderNote, writeNotes } from './lib/notes.js'
 import { openLiveSession } from './lib/openai-live.js'
 import { LEVELS, buildPlan } from './lib/plan.js'
@@ -16,6 +16,8 @@ import { loadTopics } from './lib/topics.js'
 const PUBLIC_DIR = fileURLToPath(new URL('./public/', import.meta.url))
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
 const BODY_LIMIT = 1_000_000
+const SESSION_TTL_MS = 2 * 60 * 60 * 1000
+const MAX_SESSIONS = 50
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -60,6 +62,25 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
   const voice = live ? 'openai-live' : 'mock'
   const store = openStore(dir)
   const sessions = new Map()
+  let recycleQueue = Promise.resolve()
+
+  // 序列化 recycle.json 的讀改寫，避免跨場次同時結算互相覆寫。
+  const withRecycleLock = (task) => {
+    const run = recycleQueue.then(task)
+    recycleQueue = run.catch(() => {})
+    return run
+  }
+
+  function pruneSessions() {
+    const cutoff = now().getTime() - SESSION_TTL_MS
+    for (const [id, session] of sessions) {
+      if (!session.settling && session.startedAt.getTime() <= cutoff) sessions.delete(id)
+    }
+    for (const [id, session] of sessions) {
+      if (sessions.size < MAX_SESSIONS) break
+      if (!session.settling) sessions.delete(id)
+    }
+  }
 
   const routes = {
     async 'GET /api/setup'() {
@@ -80,6 +101,7 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
 
       const asked = pickDue(await store.readItems(), now())
       const { phases, ...plan } = buildPlan({ topic, level, due: asked, minutes })
+      pruneSessions()
       const id = randomUUID()
       sessions.set(id, { topic, asked, plan, startedAt: now() })
       return { id, voice, topic: topic.title, goal: topic.goal, phases, asked }
@@ -108,18 +130,21 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
 
   async function settle(id, turns) {
     const { topic, asked, startedAt } = sessions.get(id)
-    const name = `${startedAt.toLocaleString('sv-SE').replace(/\D+/g, '-')}-${topic.id.replace(/[^\w-]+/g, '-')}`
+    const name = `${startedAt.toLocaleString('sv-SE').replace(/\D+/g, '-')}-${topic.id.replace(/[^\w-]+/g, '-')}-${id.slice(0, 4)}`
     const note = { title: topic.title, startedAt, turns, asked }
     // 先存逐字稿。筆記要靠外部模型，失敗時對話內容不能跟著不見。
     const path = await store.writeNote(name, renderNote(note))
     try {
       const notes = await writeNotes({ writer, topic, asked, turns, explainIn })
-      const before = await store.readItems()
-      const items = reschedule({ items: before, asked, notes, now: now() })
-      const known = new Set(before.map((item) => item.id))
-      const next = items.filter((item) => !known.has(item.id))
-      await store.writeNote(name, renderNote({ ...note, notes, next }))
-      await store.writeItems(items)
+      const next = await withRecycleLock(async () => {
+        const before = await store.readItems()
+        const items = reschedule({ items: before, asked, notes, now: now() })
+        const known = new Set(before.map((item) => item.id))
+        const added = items.filter((item) => !known.has(item.id))
+        await store.writeNote(name, renderNote({ ...note, notes, next: added }))
+        await store.writeItems(items)
+        return added
+      })
       sessions.delete(id)
       return { path, notes, next }
     } catch (error) {
@@ -179,8 +204,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     },
   })
   const keyFile = join(home, 'coach.env')
-  if (existsSync(keyFile)) process.loadEnvFile(keyFile)
-  const { OPENAI_API_KEY: key, OPENAI_BASE_URL: baseUrl } = process.env
+  const fileEnv = existsSync(keyFile) ? parseEnv(readFileSync(keyFile, 'utf8')) : {}
+  const key = process.env.OPENAI_API_KEY ?? fileEnv.OPENAI_API_KEY
+  const baseUrl = process.env.OPENAI_BASE_URL ?? fileEnv.OPENAI_BASE_URL
   const live = key && !values.demo ? { key, baseUrl } : undefined
 
   // 示範台詞產生的回收項目另外放，不能混進真的練習紀錄。

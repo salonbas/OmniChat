@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export function openStore(dir) {
@@ -18,8 +19,14 @@ export function openStore(dir) {
     // 先寫暫存檔再改名，寫到一半中斷也不會弄壞累積的回收清單。
     async writeItems(items) {
       await mkdir(dir, { recursive: true })
-      await writeFile(`${itemsPath}.tmp`, JSON.stringify(items, null, 2))
-      await rename(`${itemsPath}.tmp`, itemsPath)
+      const tmp = `${itemsPath}.${randomUUID()}.tmp`
+      try {
+        await writeFile(tmp, JSON.stringify(items, null, 2))
+        await rename(tmp, itemsPath)
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {})
+        throw error
+      }
     },
 
     async writeNote(name, markdown) {

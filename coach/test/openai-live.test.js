@@ -16,7 +16,7 @@ const listen = async (t, server) => {
   return `http://localhost:${server.address().port}`
 }
 
-async function startCoach(t, answer) {
+async function startCoach(t, answer, { baseSuffix = '/v1' } = {}) {
   const requests = []
   const openai = http.createServer(async (request, response) => {
     let body = ''
@@ -24,7 +24,7 @@ async function startCoach(t, answer) {
     requests.push({ url: request.url, authorization: request.headers.authorization, body: JSON.parse(body) })
     response.writeHead(answer.status).end(JSON.stringify(answer.body))
   })
-  const baseUrl = `${await listen(t, openai)}/v1`
+  const baseUrl = `${await listen(t, openai)}${baseSuffix}`
   const origin = await listen(t, createCoach({ dir: await mkdtemp(join(tmpdir(), 'coach-')), live: { key: 'test-key', baseUrl } }))
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: 'POST', headers: { origin }, body: JSON.stringify(body) })
@@ -67,15 +67,30 @@ test('連不到 OpenAI 時說明原因與該檢查什麼', async (t) => {
   })
 })
 
-async function startVoice(t) {
+test('baseUrl 尾端有多餘斜線時仍打到正確的 /live/sessions 路徑', async (t) => {
+  const { requests, offer } = await startCoach(
+    t,
+    { status: 201, body: { session: { id: 'live_123' }, transport: { type: 'webrtc', sdp: 'answer-sdp' } } },
+    { baseSuffix: '/v1///' },
+  )
+  assert.deepEqual(await offer('offer-sdp'), { status: 200, body: { sdp: 'answer-sdp' } })
+  assert.equal(requests[0].url, '/v1/live/sessions')
+})
+
+async function startVoice(t, { startEvent = { type: 'session.started', session: { id: 'live_123' } } } = {}) {
   const sent = []
   const channel = { readyState: 'open', send: (data) => sent.push(JSON.parse(data)) }
   const receive = (event) => channel.onmessage({ data: JSON.stringify(event) })
   const track = { stop: t.mock.fn() }
   const microphone = { getTracks: () => [track], getAudioTracks: () => [track] }
+  let peer
   class FakePeer {
+    connectionState = 'connected'
     iceGatheringState = 'complete'
     localDescription = { sdp: 'offer-sdp' }
+    constructor() {
+      peer = this
+    }
     addTrack() {}
     createDataChannel(label) {
       assert.equal(label, 'oai-events')
@@ -85,7 +100,7 @@ async function startVoice(t) {
     async setLocalDescription() {}
     async setRemoteDescription(answer) {
       assert.deepEqual(answer, { type: 'answer', sdp: 'answer-sdp' })
-      queueMicrotask(() => receive({ type: 'session.started', session: { id: 'live_123' } }))
+      queueMicrotask(() => receive(startEvent))
     }
     close = t.mock.fn(() => channel.onclose())
   }
@@ -96,7 +111,7 @@ async function startVoice(t) {
   const heard = []
   const onClosed = t.mock.fn()
   const voice = await connect({ id: 'abc' }, { onTranscript: (piece) => heard.push(piece), onStatus() {}, onClosed })
-  return { voice, sent, heard, channel, receive, track, onClosed }
+  return { voice, sent, heard, channel, peer, receive, track, onClosed }
 }
 
 test('adapter 收發文件裡的事件：開始、字幕、換階段、委派、結束', async (t) => {
@@ -134,9 +149,65 @@ test('服務端提早結束或斷線時，把原因交給畫面', async (t) => {
     [closed('connection_lost'), 'The conversation ended early: the connection to OpenAI was lost.'],
     [({ channel }) => channel.onclose(), 'The conversation ended early: the connection to OpenAI was lost.'],
     [closed('remote_hangup'), 'OpenAI ended the conversation early (remote_hangup).'],
+    [closed(undefined), 'OpenAI ended the conversation early.'],
+    [closed(''), 'OpenAI ended the conversation early.'],
   ]) {
     const voice = await startVoice(t)
     end(voice)
     assert.deepEqual(voice.onClosed.mock.calls.map((call) => call.arguments), [[message]])
   }
+})
+
+test('peer 進入 closed 立刻結束；disconnected 逾時才結束、切回 connected 則取消計時', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  const closedCase = await startVoice(t)
+  closedCase.peer.connectionState = 'closed'
+  closedCase.peer.onconnectionstatechange()
+  assert.deepEqual(closedCase.onClosed.mock.calls.map((call) => call.arguments), [
+    ['The conversation ended early: the connection to OpenAI was lost.'],
+  ])
+
+  const recoveredCase = await startVoice(t)
+  recoveredCase.peer.connectionState = 'disconnected'
+  recoveredCase.peer.onconnectionstatechange()
+  t.mock.timers.tick(5_000)
+  assert.equal(recoveredCase.onClosed.mock.callCount(), 0)
+  recoveredCase.peer.connectionState = 'connected'
+  recoveredCase.peer.onconnectionstatechange()
+  t.mock.timers.tick(10_000)
+  assert.equal(recoveredCase.onClosed.mock.callCount(), 0)
+
+  const droppedCase = await startVoice(t)
+  droppedCase.peer.connectionState = 'disconnected'
+  droppedCase.peer.onconnectionstatechange()
+  t.mock.timers.tick(6_000)
+  assert.deepEqual(droppedCase.onClosed.mock.calls.map((call) => call.arguments), [
+    ['The conversation ended early: the connection to OpenAI was lost.'],
+  ])
+})
+
+test('壞 JSON 或缺少欄位（error.message / delegation.id）不會讓 adapter 崩潰', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  const { channel, receive, sent } = await startVoice(t)
+
+  assert.doesNotThrow(() => channel.onmessage({ data: '{bad json' }))
+  assert.doesNotThrow(() => receive({ type: 'error' }))
+  assert.doesNotThrow(() => receive({ type: 'session.delegation.created' }))
+  assert.deepEqual(sent, [])
+
+  await assert.rejects(startVoice(t, { startEvent: { type: 'error' } }), /Unknown error/)
+})
+
+test('data channel 未開啟時 stop() 立刻釋放資源，不再空等 15 秒', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { voice, channel, track } = await startVoice(t)
+  channel.readyState = 'closing'
+  let finished = false
+  const stopping = voice.stop().then(() => (finished = true))
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(finished, true)
+  assert.equal(track.stop.mock.callCount(), 1)
+  await stopping
 })

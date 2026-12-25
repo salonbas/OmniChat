@@ -106,3 +106,69 @@ test('可以用自己資料夾裡的 Markdown 當主題', async (t) => {
   assert.equal((await call('GET', '/api/setup')).json().topics[0].title, 'Ordering coffee')
   assert.equal((await begin('file:day-1.md')).topic, 'Ordering coffee')
 })
+
+test('過期或超量未結算場次會被清理，但正在結算中的場次不受影響', async (t) => {
+  const dir = await tempDir()
+  const output = { structured_output: { summary: 's', corrections: [], chunks: [], recycled: [] } }
+  await writeFile(join(dir, 'claude'), `#!/bin/sh\ncat > /dev/null\nsleep 0.2\necho '${JSON.stringify(output)}'\n`)
+  await chmod(join(dir, 'claude'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}${delimiter}${path}`
+  t.after(() => (process.env.PATH = path))
+
+  let current = new Date('2026-12-25T10:00:00Z')
+  const { call, begin } = await start(t, { dir, writer: 'claude', explainIn: 'English', now: () => current })
+
+  const stale = await begin()
+  const settling = await begin()
+  const settlingFinish = call('POST', `/api/sessions/${settling.id}/finish`, { body: { turns: talk('Hello there') } })
+
+  // 讓時間前進超過 2 小時後再開新場次：未結算的 stale 應被清掉，settling 仍須完成。
+  current = new Date('2026-12-25T13:00:00Z')
+  await begin()
+  assert.equal((await call('POST', `/api/sessions/${stale.id}/finish`, { body: { turns: talk('Late') } })).status, 404)
+  assert.equal((await settlingFinish).status, 200)
+
+  // 同時間連開超過 50 場時，最舊的未結算場次應被清掉。
+  const ids = []
+  for (let i = 0; i < 51; i++) ids.push((await begin()).id)
+  assert.equal((await call('POST', `/api/sessions/${ids[0]}/finish`, { body: { turns: talk('Old') } })).status, 404)
+  assert.equal((await call('POST', `/api/sessions/${ids.at(-1)}/finish`, { body: { turns: talk('New') } })).status, 200)
+})
+
+test('兩場不同對話同秒同主題同時結算，筆記檔名不衝突且 recycle.json 保留兩場結果', async (t) => {
+  const dir = await tempDir()
+  const script = `#!/bin/sh
+input=$(cat)
+sleep 0.1
+if echo "$input" | grep -q "alpha"; then
+  echo '{"structured_output":{"summary":"A","corrections":[{"said":"alpha wrong","better":"alpha right","why":"w","cue":"cA"}],"chunks":[],"recycled":[]}}'
+else
+  echo '{"structured_output":{"summary":"B","corrections":[{"said":"beta wrong","better":"beta right","why":"w","cue":"cB"}],"chunks":[],"recycled":[]}}'
+fi
+`
+  await writeFile(join(dir, 'claude'), script)
+  await chmod(join(dir, 'claude'), 0o755)
+  const path = process.env.PATH
+  process.env.PATH = `${dir}${delimiter}${path}`
+  t.after(() => (process.env.PATH = path))
+
+  const fixedNow = new Date('2026-12-25T10:00:00Z')
+  const { call, begin } = await start(t, { dir, writer: 'claude', explainIn: 'English', now: () => fixedNow })
+  const first = await begin('story')
+  const second = await begin('story')
+
+  const [resA, resB] = await Promise.all([
+    call('POST', `/api/sessions/${first.id}/finish`, { body: { turns: talk('alpha wrong') } }),
+    call('POST', `/api/sessions/${second.id}/finish`, { body: { turns: talk('beta wrong') } }),
+  ])
+  assert.deepEqual([resA.status, resB.status], [200, 200])
+  const bodyA = resA.json()
+  const bodyB = resB.json()
+  assert.notEqual(bodyA.path, bodyB.path)
+  assert.match(await readFile(bodyA.path, 'utf8'), /alpha right/)
+  assert.match(await readFile(bodyB.path, 'utf8'), /beta right/)
+
+  const targets = JSON.parse(await readFile(join(dir, 'recycle.json'), 'utf8')).map((item) => item.target).sort()
+  assert.deepEqual(targets, ['alpha right', 'beta right'])
+})

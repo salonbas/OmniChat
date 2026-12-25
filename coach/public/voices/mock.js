@@ -7,20 +7,37 @@ const TICK_MS = 40
 const WORD_MS = { user: 260, assistant: 230 }
 const OUT_OF_LINES = 'That was my last demo line for this part. Use the button below to move on.'
 
+function rms(samples) {
+  let sum = 0
+  for (let i = 0; i < samples.length; i += 1) sum += samples[i] * samples[i]
+  return samples.length ? Math.sqrt(sum / samples.length) : 0
+}
+
 /** 只聽得出有沒有人在講話。字幕是固定台詞，不是辨識結果。 */
 export async function connect({ asked }, { onTranscript, onStatus }) {
   const microphone = await navigator.mediaDevices.getUserMedia({ audio: true })
-  const audio = new AudioContext()
-  const analyser = audio.createAnalyser()
-  audio.createMediaStreamSource(microphone).connect(analyser)
-  const samples = new Float32Array(analyser.fftSize)
+  let audio
+  let analyser
+  let samples
+  let volume
+  try {
+    audio = new AudioContext()
+    if (audio.state === 'suspended') await audio.resume()
+    analyser = audio.createAnalyser()
+    audio.createMediaStreamSource(microphone).connect(analyser)
+    samples = new Float32Array(analyser.fftSize)
 
-  const hum = audio.createOscillator()
-  const volume = audio.createGain()
-  hum.frequency.value = 180
-  volume.gain.value = 0
-  hum.connect(volume).connect(audio.destination)
-  hum.start()
+    const hum = audio.createOscillator()
+    volume = audio.createGain()
+    hum.frequency.value = 180
+    volume.gain.value = 0
+    hum.connect(volume).connect(audio.destination)
+    hum.start()
+  } catch (error) {
+    microphone.getTracks().forEach((track) => track.stop())
+    await audio?.close().catch(() => {})
+    throw error
+  }
 
   let phase = 'talk'
   let turn = 0
@@ -61,7 +78,7 @@ export async function connect({ asked }, { onTranscript, onStatus }) {
   const timer = setInterval(() => {
     const now = audio.currentTime * 1000
     analyser.getFloatTimeDomainData(samples)
-    const loud = Math.hypot(...samples) / Math.sqrt(samples.length) > SPEECH_LEVEL
+    const loud = rms(samples) > SPEECH_LEVEL
     if (loud === talking) changedAt = now
     else if (now - changedAt > (loud ? SPEECH_STARTS_MS : SPEECH_ENDS_MS)) {
       talking = loud

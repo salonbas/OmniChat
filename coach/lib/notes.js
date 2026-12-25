@@ -34,6 +34,7 @@ The transcript comes from speech recognition. Ignore punctuation, capital letter
 
 function askClaude({ prompt, explainIn }) {
   return new Promise((resolve, reject) => {
+    const { OPENAI_API_KEY: _, ...env } = process.env
     const child = spawn(
       'claude',
       [
@@ -41,7 +42,7 @@ function askClaude({ prompt, explainIn }) {
         '--output-format', 'json', '--json-schema', JSON.stringify(SCHEMA), '--system-prompt', system(explainIn),
       ],
       // spawn 的 timeout 在指令不存在時不會清掉計時器，程序會多留三分鐘。
-      { cwd: tmpdir(), signal: AbortSignal.timeout(TIMEOUT_MS) },
+      { cwd: tmpdir(), env, signal: AbortSignal.timeout(TIMEOUT_MS) },
     )
     let stdout = ''
     let stderr = ''
