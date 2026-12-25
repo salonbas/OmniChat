@@ -1,5 +1,6 @@
 const START_TIMEOUT_MS = 20_000
 const CLOSE_TIMEOUT_MS = 15_000
+const DISCONNECT_GRACE_MS = 6_000
 const QUIET_MS = 1_200
 const SPEAKERS = {
   'session.input_transcript.delta': { role: 'user', status: 'learner' },
@@ -29,34 +30,55 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
   let isStarted = false
   let released = false
   let quiet
+  let disconnectTimer
 
   const release = () => {
     released = true
     clearTimeout(quiet)
+    clearTimeout(disconnectTimer)
     microphone.getTracks().forEach((track) => track.stop())
     peer.close()
     speaker.srcObject = null
     closed.resolve()
   }
+  const endedMessage = (reason) =>
+    ENDED[reason] ?? (reason ? `OpenAI ended the conversation early (${reason}).` : 'OpenAI ended the conversation early.')
   // 沒收到 session.closed 就斷線時也要收尾，否則畫面會停在對話中。
   const lost = (reason) => {
     if (released) return
     release()
-    if (isStarted) onClosed(ENDED[reason] ?? `OpenAI ended the conversation early (${reason}).`)
+    if (isStarted) onClosed(endedMessage(reason))
     else started.reject(new Error('The voice connection closed before it started.'))
   }
 
   peer.ontrack = ({ track }) => {
     speaker.srcObject = new MediaStream([track])
   }
-  peer.onconnectionstatechange = () => peer.connectionState === 'failed' && lost('connection_lost')
+  peer.onconnectionstatechange = () => {
+    const state = peer.connectionState
+    if (state === 'connected') {
+      clearTimeout(disconnectTimer)
+      disconnectTimer = undefined
+    } else if (state === 'disconnected') {
+      disconnectTimer ??= setTimeout(() => lost('connection_lost'), DISCONNECT_GRACE_MS)
+    } else if (state === 'failed' || state === 'closed') {
+      lost('connection_lost')
+    }
+  }
   for (const track of microphone.getAudioTracks()) peer.addTrack(track, microphone)
 
   const events = peer.createDataChannel('oai-events')
   const send = (event) => events.readyState === 'open' && events.send(JSON.stringify(event))
   events.onclose = () => lost('connection_lost')
   events.onmessage = ({ data }) => {
-    const event = JSON.parse(data)
+    let event
+    try {
+      event = JSON.parse(data)
+    } catch {
+      console.error('OpenAI: invalid JSON event')
+      return
+    }
+    if (!event || typeof event !== 'object') return
     const speaking = SPEAKERS[event.type]
     if (speaking) {
       onTranscript({ role: speaking.role, delta: event.delta, startMs: event.start_ms, endMs: event.end_ms })
@@ -69,16 +91,19 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
     } else if (event.type === 'session.closed') {
       lost(event.reason)
     } else if (event.type === 'session.delegation.created') {
+      const delegationId = event.delegation?.id
+      if (!delegationId) return
       // 指示已要求不要委派。萬一還是發生，不回覆的話它會一直等結果。
       send({
         type: 'session.commentary.append',
-        event_id: `no_backend_${event.delegation.id}`,
-        delegation_id: event.delegation.id,
+        event_id: `no_backend_${delegationId}`,
+        delegation_id: delegationId,
         content: 'There is no backend to look things up. Carry on with the conversation using what you already know.',
       })
     } else if (event.type === 'error') {
-      console.error('OpenAI:', event.error.message)
-      if (!isStarted) started.reject(new Error(event.error.message))
+      const message = event.error?.message ?? 'Unknown error'
+      console.error('OpenAI:', message)
+      if (!isStarted) started.reject(new Error(message))
     }
   }
 
@@ -107,6 +132,11 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
   return {
     // 沒收到 session.closed 之前要留著連線，最後幾個字的字幕還會進來。
     async stop() {
+      if (released) return
+      if (events.readyState !== 'open') {
+        release()
+        return
+      }
       send({ type: 'session.close' })
       const timer = setTimeout(release, CLOSE_TIMEOUT_MS)
       await closed.promise

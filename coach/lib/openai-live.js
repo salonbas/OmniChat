@@ -2,7 +2,8 @@ const MODEL = 'gpt-live-1.2'
 
 /** 用瀏覽器的 SDP offer 向 OpenAI 換 answer。長期 key 只在這裡用，不會進瀏覽器。 */
 export async function openLiveSession({ key, baseUrl = 'https://api.openai.com/v1', plan, sdp }) {
-  const response = await fetch(`${baseUrl}/live/sessions`, {
+  const root = (baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')
+  const response = await fetch(`${root}/live/sessions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({

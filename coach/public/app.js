@@ -55,6 +55,7 @@ async function startTalk() {
   $('#phases').replaceChildren(...session.phases.map(({ label }) => el('li', [label, el('time', '')])))
   $('#transcript').replaceChildren()
   $('#status').textContent = STATUS.connecting
+  $('#end').disabled = false
 
   let voice
   let step = 0
@@ -86,6 +87,7 @@ async function startTalk() {
   const end = async (reason = '') => {
     if (ended) return
     ended = true
+    $('#end').disabled = true
     clearInterval(timer)
     removeEventListener('beforeunload', keepPage)
     $('#next').hidden = true
@@ -96,6 +98,7 @@ async function startTalk() {
 
   voice = await connect(session, {
     onStatus: (status) => {
+      if (ended) return
       $('#status').textContent = STATUS[status]
       $('#status').className = status
     },
