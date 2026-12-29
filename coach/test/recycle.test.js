@@ -47,3 +47,12 @@ test('回收清單壞掉時報錯，不當成空清單蓋掉', async () => {
   await writeFile(join(dir, 'recycle.json'), '[{"id": ')
   await assert.rejects(store.readItems(), /recycle\.json/)
 })
+
+test('併發呼叫 writeItems 不會因共用暫存檔名互相競態失敗', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'coach-'))
+  const store = openStore(dir)
+  await Promise.all(Array.from({ length: 20 }, (_, i) => store.writeItems([item(`k${i}`, '2026-12-25')])))
+  const saved = await store.readItems()
+  assert.equal(saved.length, 1)
+  assert.match(saved[0].id, /^k\d+$/)
+})

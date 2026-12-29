@@ -106,6 +106,14 @@ omni "add more" >> notes.md                  # append
 CID=$(omni --new "hi" 2>&1 >/dev/null | grep conv: | cut -d: -f2)  # capture conversation ID
 ```
 
+## Speaking Coach
+
+`coach/` is a separate page for practicing spoken English. It runs on any computer with Node 22 and Chrome. See [coach/README.md](coach/README.md).
+
+```bash
+node coach/server.js
+```
+
 ## Configuration
 
 All configuration lives in `~/.config/omnichat/config.json`. There is no settings UI — edit the file directly.

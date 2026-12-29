@@ -34,6 +34,7 @@ The transcript comes from speech recognition. Ignore punctuation, capital letter
 
 function askClaude({ prompt, explainIn }) {
   return new Promise((resolve, reject) => {
+    const { OPENAI_API_KEY: _, ...env } = process.env
     const child = spawn(
       'claude',
       [
@@ -41,10 +42,12 @@ function askClaude({ prompt, explainIn }) {
         '--output-format', 'json', '--json-schema', JSON.stringify(SCHEMA), '--system-prompt', system(explainIn),
       ],
       // spawn 的 timeout 在指令不存在時不會清掉計時器，程序會多留三分鐘。
-      { cwd: tmpdir(), signal: AbortSignal.timeout(TIMEOUT_MS) },
+      { cwd: tmpdir(), env, signal: AbortSignal.timeout(TIMEOUT_MS) },
     )
     let stdout = ''
     let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
     child.stdout.on('data', (chunk) => (stdout += chunk))
     child.stderr.on('data', (chunk) => (stderr += chunk))
     child.on('error', (error) => {
@@ -132,7 +135,7 @@ export function renderNote({ title, startedAt, turns, notes, asked = [], next = 
       'Brought back today',
       asked.map(({ id, target }) => `- [${recalled.has(id) ? 'x' : ' '}] ${target}`).join('\n'),
     ),
-    next.length && section('Coming back later', next.map(({ target, due }) => `- ${target} (from ${due})`).join('\n')),
+    next.length && section('Coming back next time', next.map(({ target }) => `- ${target}`).join('\n')),
     section('Transcript', turns.map(({ role, text }) => `**${role === 'user' ? 'You' : 'Robin'}:** ${text.trim()}`).join('\n\n')),
   ].filter(Boolean).join('\n')
 }
