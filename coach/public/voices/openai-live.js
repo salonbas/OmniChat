@@ -12,6 +12,7 @@ const ENDED = {
   expired: 'OpenAI ended the conversation: it reached the time limit.',
   content: 'OpenAI ended the conversation: its safety filter stopped it.',
   connection_lost: 'The conversation ended early: the connection to OpenAI was lost.',
+  server_time_limit: 'The server ended the conversation: it reached the session time limit.',
 }
 
 function within(promise, ms, message) {
@@ -31,11 +32,14 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
   let released = false
   let quiet
   let disconnectTimer
+  let serverEvents
 
   const release = () => {
     released = true
     clearTimeout(quiet)
     clearTimeout(disconnectTimer)
+    serverEvents?.close()
+    serverEvents = undefined
     microphone.getTracks().forEach((track) => track.stop())
     peer.close()
     speaker.srcObject = null
@@ -121,6 +125,17 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
     })
     const { sdp, error } = await response.json()
     if (!response.ok) throw new Error(error)
+    if (typeof EventSource === 'function') {
+      serverEvents = new EventSource(`/api/sessions/${session.id}/events`)
+      serverEvents.addEventListener('expire', (event) => {
+        let reason = 'server_time_limit'
+        try {
+          reason = JSON.parse(event.data)?.reason || reason
+        } catch {}
+        send({ type: 'session.close' })
+        lost(reason)
+      })
+    }
     await peer.setRemoteDescription({ type: 'answer', sdp })
     await within(started.promise, START_TIMEOUT_MS, 'The voice session did not start in time.')
   } catch (error) {
@@ -141,6 +156,12 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
       const timer = setTimeout(release, CLOSE_TIMEOUT_MS)
       await closed.promise
       clearTimeout(timer)
+    },
+    // pagehide 時不能等 async 回覆，須同步送關閉事件並立刻釋放連線。
+    closeNow() {
+      if (released) return
+      send({ type: 'session.close' })
+      release()
     },
     steer({ id, steer }) {
       send({ type: 'session.instructions.append', event_id: `phase_${id}`, delegation_id: null, content: steer })

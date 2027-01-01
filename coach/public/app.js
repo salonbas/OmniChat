@@ -30,8 +30,20 @@ async function api(path, body) {
 }
 
 async function openSetup() {
-  const { voice, topics, levels, dueCount } = await api('/api/setup')
+  const { voice, billing, topics, levels, dueCount } = await api('/api/setup')
   $('#demo').hidden = voice !== 'mock'
+  const liveNotice = $('#live-notice')
+  if (liveNotice) {
+    liveNotice.hidden = !billing
+    if (billing) {
+      const parts = [
+        el('strong', 'Paid live mode.'),
+        ` Voice uses OpenAI ${billing.model} (${billing.rate}); ${billing.notesModel} writes your notes.`,
+      ]
+      if (billing.baseUrl) parts.push(' Custom OPENAI_BASE_URL: ', el('code', billing.baseUrl))
+      liveNotice.replaceChildren(...parts)
+    }
+  }
   $('#topics').replaceChildren(
     $('#topics legend'),
     ...topics.map(({ id, title, goal }, index) => {
@@ -84,6 +96,12 @@ async function startTalk() {
     if (seconds <= 0) return advance()
     $('#phases .current time').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
   }
+  const onPageHide = () => {
+    ended = true
+    clearInterval(timer)
+    voice?.closeNow ? voice.closeNow() : voice?.stop?.()
+    fetch(`/api/sessions/${session.id}/close`, { method: 'POST', keepalive: true, body: '{}' }).catch(() => {})
+  }
   const end = async (reason = '') => {
     if (ended) return
     ended = true
@@ -93,6 +111,7 @@ async function startTalk() {
     $('#next').hidden = true
     $('#status').textContent = 'Finishing…'
     await voice?.stop()
+    removeEventListener('pagehide', onPageHide)
     await openNotes(session, transcript.turns(), reason)
   }
 
@@ -111,7 +130,10 @@ async function startTalk() {
     },
     onClosed: end,
   })
+  // 連線剛啟動若已立刻收到結束事件，不可再覆蓋回 #talk 畫面或啟動計時器。
+  if (ended) return
   addEventListener('beforeunload', keepPage)
+  addEventListener('pagehide', onPageHide)
   enter(0)
   tick()
   timer = setInterval(tick, 500)

@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { FIXES } from '../public/voices/mock-script.js'
 
-const MODEL = 'claude-opus-5-6'
+export const NOTES_MODEL = 'claude-opus-5-6'
+const MODEL = NOTES_MODEL
 const TIMEOUT_MS = 180_000
 
 const text = { type: 'string' }

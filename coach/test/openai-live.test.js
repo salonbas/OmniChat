@@ -16,7 +16,7 @@ const listen = async (t, server) => {
   return `http://localhost:${server.address().port}`
 }
 
-async function startCoach(t, answer, { baseSuffix = '/v1' } = {}) {
+async function startCoach(t, answer, { baseSuffix = '/v1', key = 'test-key', coachOptions = {} } = {}) {
   const requests = []
   const openai = http.createServer(async (request, response) => {
     let body = ''
@@ -25,13 +25,25 @@ async function startCoach(t, answer, { baseSuffix = '/v1' } = {}) {
     response.writeHead(answer.status).end(JSON.stringify(answer.body))
   })
   const baseUrl = `${await listen(t, openai)}${baseSuffix}`
-  const origin = await listen(t, createCoach({ dir: await mkdtemp(join(tmpdir(), 'coach-')), live: { key: 'test-key', baseUrl } }))
+  const origin = await listen(
+    t,
+    createCoach({ dir: await mkdtemp(join(tmpdir(), 'coach-')), live: { key, baseUrl }, ...coachOptions }),
+  )
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: 'POST', headers: { origin }, body: JSON.stringify(body) })
     return { status: response.status, body: await response.json() }
   }
-  const session = await post('/api/sessions', { topicId: 'story', level: 'B1', minutes: 5 })
-  return { openai, requests, session: session.body, offer: (sdp) => post(`/api/sessions/${session.body.id}/connect`, { sdp }) }
+  const begin = (minutes = 5) => post('/api/sessions', { topicId: 'story', level: 'B1', minutes })
+  const session = await begin()
+  return {
+    openai,
+    origin,
+    requests,
+    post,
+    begin,
+    session: session.body,
+    offer: (sdp, id = session.body.id) => post(`/api/sessions/${id}/connect`, { sdp }),
+  }
 }
 
 test('server 用文件的格式開 session，瀏覽器只拿到 SDP answer', async (t) => {
@@ -75,6 +87,71 @@ test('baseUrl 尾端有多餘斜線時仍打到正確的 /live/sessions 路徑',
   )
   assert.deepEqual(await offer('offer-sdp'), { status: 200, body: { sdp: 'answer-sdp' } })
   assert.equal(requests[0].url, '/v1/live/sessions')
+})
+
+test('非 401 錯誤訊息若回顯 API key（含 URL-encoded），須遮罩不回傳給瀏覽器', async (t) => {
+  const secret = 'sk-live/secret+9876'
+  const encoded = encodeURIComponent(secret)
+  const { offer } = await startCoach(
+    t,
+    { status: 403, body: { error: { message: `Proxy rejected Bearer ${secret} (url=${encoded})` } } },
+    { key: secret },
+  )
+  const res = await offer('offer-sdp')
+  assert.equal(res.status, 502)
+  assert.doesNotMatch(res.body.error, new RegExp(secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.doesNotMatch(res.body.error, new RegExp(encoded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.match(res.body.error, /\[REDACTED\]/)
+})
+
+test('同一 session 只能 connect 一次（409），全域同時只准 1 條 live 連線', async (t) => {
+  const { requests, begin, offer, post, session } = await startCoach(t, {
+    status: 201,
+    body: { session: { id: 'live_123' }, transport: { type: 'webrtc', sdp: 'answer-sdp' } },
+  })
+
+  // 1) 同一個 session 重複或併發 connect，只成功一次，其餘 409
+  const [first, dup] = await Promise.all([offer('offer-1'), offer('offer-2')])
+  assert.deepEqual([first.status, dup.status].sort(), [200, 409])
+  assert.equal(requests.length, 1)
+
+  // 2) 全域已有活躍 live 連線時，新 session 的 connect 回 409
+  const second = (await begin()).body
+  const blocked = await offer('offer-3', second.id)
+  assert.equal(blocked.status, 409)
+  assert.equal(requests.length, 1)
+
+  // 3) 第一場關閉後，第二場（或新場次）才允許 connect
+  assert.equal((await post(`/api/sessions/${session.id}/close`, {})).status, 200)
+  const third = (await begin()).body
+  const allowed = await offer('offer-4', third.id)
+  assert.equal(allowed.status, 200)
+  assert.equal(requests.length, 2)
+})
+
+test('伺服器端時長上限到期時，主動透過 SSE 推送 expire 並釋放全域連線', async (t) => {
+  const { origin, requests, begin, offer, session } = await startCoach(
+    t,
+    {
+      status: 201,
+      body: { session: { id: 'live_123' }, transport: { type: 'webrtc', sdp: 'answer-sdp' } },
+    },
+    { coachOptions: { maxLiveMs: 80 } },
+  )
+
+  assert.equal((await offer('offer-sdp')).status, 200)
+
+  // 訂閱 SSE，等待伺服器端主動推送 expire 事件
+  const sseRes = await fetch(`${origin}/api/sessions/${session.id}/events`)
+  assert.equal(sseRes.status, 200)
+  const sseText = await sseRes.text()
+  assert.match(sseText, /event: expire/)
+  assert.match(sseText, /server_time_limit/)
+
+  // 到期後全域鎖已釋放，新場次可以直接 connect
+  const next = (await begin()).body
+  assert.equal((await offer('offer-next', next.id)).status, 200)
+  assert.equal(requests.length, 2)
 })
 
 async function startVoice(t, { startEvent = { type: 'session.started', session: { id: 'live_123' } } } = {}) {
@@ -210,4 +287,35 @@ test('data channel 未開啟時 stop() 立刻釋放資源，不再空等 15 秒'
   assert.equal(finished, true)
   assert.equal(track.stop.mock.callCount(), 1)
   await stopping
+})
+
+test('前端 adapter 收到伺服器 SSE expire 時，主動送 session.close 並釋放資源', async (t) => {
+  const listeners = new Map()
+  const closeEs = t.mock.fn()
+  class FakeEventSource {
+    constructor(url) {
+      this.url = url
+    }
+    addEventListener(type, fn) {
+      listeners.set(type, fn)
+    }
+    close() {
+      closeEs()
+    }
+  }
+  const origES = globalThis.EventSource
+  globalThis.EventSource = FakeEventSource
+  t.after(() => (globalThis.EventSource = origES))
+
+  const { sent, track, peer, onClosed } = await startVoice(t)
+  assert.ok(listeners.has('expire'), 'adapter should subscribe to SSE expire event')
+  listeners.get('expire')({ data: JSON.stringify({ reason: 'server_time_limit' }) })
+
+  assert.deepEqual(sent, [{ type: 'session.close' }])
+  assert.equal(track.stop.mock.callCount(), 1)
+  assert.equal(peer.close.mock.callCount(), 1)
+  assert.equal(closeEs.mock.callCount(), 1)
+  assert.deepEqual(onClosed.mock.calls.map((call) => call.arguments), [
+    ['The server ended the conversation: it reached the session time limit.'],
+  ])
 })

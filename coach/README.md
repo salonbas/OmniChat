@@ -10,20 +10,22 @@ node coach/server.js
 
 Open http://localhost:4173 and allow the microphone. Headphones help: the partner stops when it hears you.
 
-Without an API key this is a **demo**: Robin reads a fixed script and your words are not recognized. Add `--demo` to get the demo even when a key is set.
+By default this starts in **demo** mode (even if `OPENAI_API_KEY` is set): Robin reads a fixed script and your words are not recognized. Pass `--live` to use the paid voice and notes services.
 
 ## Talk for real
 
-1. Create an [OpenAI API key](https://platform.openai.com/api-keys). The voice is `gpt-live-1.2`, $0.05 a minute, so a 10-minute conversation is about $0.55 with the wrap-up.
+1. Create an [OpenAI API key](https://platform.openai.com/api-keys) with a spending limit. The voice is `gpt-live-1.2`, $0.05 a minute, so a 10-minute conversation is about $0.55 with the wrap-up.
 2. Save it outside this repository, in `~/.config/omnichat/coach.env`:
    ```
    OPENAI_API_KEY=sk-...
    ```
    Then `chmod 600 ~/.config/omnichat/coach.env`. Setting the environment variable works too.
 3. Install [Claude Code](https://code.claude.com/docs/en/setup) and sign in once by running `claude`. It writes your notes.
-4. Start it the same way: `node coach/server.js`
+4. Start with `--live`: `node coach/server.js --live`
 
-`OPENAI_BASE_URL` is read from the same two places. When it is set, the coach sends your API key and starts the conversation there instead of at `https://api.openai.com/v1`. If you set it for another tool, start the coach with `env -u OPENAI_BASE_URL node coach/server.js`.
+`OPENAI_BASE_URL` is read from the same two places when `--live` is enabled. When it is set, the coach sends your API key and starts the conversation there instead of at `https://api.openai.com/v1`, and shows the custom URL in the top banner. If you set it for another tool, start the coach with `env -u OPENAI_BASE_URL node coach/server.js --live`.
+
+In `--live` mode, the server allows only one active live connection at a time, lets each session connect once, and enforces a server-side session time limit.
 
 > The voice has been tested with the documented message format and a local stand-in, not with the real OpenAI service.
 
@@ -54,7 +56,7 @@ Notes are saved in `~/.config/omnichat/coach`. Demo conversations go in the `dem
 | `--dir DIR` | `~/.config/omnichat/coach` | Where notes are saved |
 | `--port N` | `4173` | |
 | `--explain-in LANGUAGE` | `Traditional Chinese` | The language of the explanations in your notes |
-| `--demo` | | Use the demo voice |
+| `--live` | | Enable paid OpenAI voice and Claude notes (requires `OPENAI_API_KEY`; demo by default) |
 
 The browser only allows the microphone on `localhost`. To use a coach that runs on another computer, forward the port: `ssh -L 4173:localhost:4173 your-computer`.
 
