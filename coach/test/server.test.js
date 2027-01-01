@@ -235,7 +235,6 @@ test('CLI 預設為示範模式（即使有 OPENAI_API_KEY），必須明確加 
   const liveSetup = await (await fetch(`${liveRun.url}/api/setup`)).json()
   assert.equal(liveSetup.voice, 'openai-live')
   assert.deepEqual(liveSetup.billing, {
-    mode: 'paid',
     model: 'gpt-live-1.2',
     rate: '$0.05/min',
     notesModel: 'claude-opus-5-6',

@@ -33,6 +33,7 @@ test('end() 立即停用 Finish 按鈕且結束階段不讓 onStatus 覆蓋 Fini
     '#setup button': createElement('button'),
     '#setup .error': createElement('p'),
     '#demo': createElement('p'),
+    '#live-notice': createElement('p'),
     '#topics': createElement('fieldset'),
     '#topics legend': createElement('legend'),
     '#due': createElement('p'),
@@ -288,7 +289,7 @@ test('啟動瞬間收到 session.closed 時不會蓋回 #talk 畫面或留下背
         topics: [{ id: 'story', title: 'Story', goal: 'Tell a story' }],
         levels: ['B1'],
         dueCount: 0,
-        billing: { mode: 'paid', model: 'gpt-live-1.2', rate: '$0.05/min', notesModel: 'claude-opus-5-6', baseUrl: null },
+        billing: { model: 'gpt-live-1.2', rate: '$0.05/min', notesModel: 'claude-opus-5-6', baseUrl: null },
       })
     }
     if (path === '/api/sessions') {
@@ -329,12 +330,12 @@ test('付費模式畫面顯示費率與自訂 base URL，示範模式隱藏付�
     levels: ['B1'],
     dueCount: 0,
     billing: {
-      mode: 'paid',
       model: 'gpt-live-1.2',
       rate: '$0.05/min',
       notesModel: 'claude-opus-5-6',
       baseUrl: 'https://proxy.example/v1',
     },
+    liveWarning: 'The last conversation may still be billing.',
   }
   t.mock.method(globalThis, 'fetch', async (path) => {
     if (path === '/api/setup') return Response.json(setupPayload)
@@ -350,6 +351,7 @@ test('付費模式畫面顯示費率與自訂 base URL，示範模式隱藏付�
   assert.match(noticeText, /paid/i)
   assert.match(noticeText, /\$0\.05\/min/)
   assert.match(noticeText, /https:\/\/proxy\.example\/v1/)
+  assert.match(noticeText, /may still be billing/)
 
   setupPayload = {
     voice: 'mock',
@@ -414,7 +416,7 @@ test('pagehide 時同步送出 session.close、停麥克風並通知 server 關�
         topics: [{ id: 'story', title: 'Story', goal: 'Tell a story' }],
         levels: ['B1'],
         dueCount: 0,
-        billing: { mode: 'paid', model: 'gpt-live-1.2', rate: '$0.05/min', notesModel: 'claude-opus-5-6', baseUrl: null },
+        billing: { model: 'gpt-live-1.2', rate: '$0.05/min', notesModel: 'claude-opus-5-6', baseUrl: null },
       })
     }
     if (path === '/api/sessions') {

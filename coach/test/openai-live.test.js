@@ -1,7 +1,9 @@
 // 沒有 key，所以沒連過真的服務。事件與欄位照官方文件：
 // https://developers.openai.com/api/docs/guides/voice-webrtc?api=live
 // https://developers.openai.com/api/docs/guides/live-conversations
+// https://developers.openai.com/api/docs/guides/voice-server-controls?api=live
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
@@ -16,18 +18,72 @@ const listen = async (t, server) => {
   return `http://localhost:${server.address().port}`
 }
 
-async function startCoach(t, answer, { baseSuffix = '/v1', key = 'test-key', coachOptions = {} } = {}) {
-  const requests = []
-  const openai = http.createServer(async (request, response) => {
+const textFrame = (event) => {
+  const payload = Buffer.from(JSON.stringify(event))
+  return Buffer.concat([Buffer.from([0x81, payload.length]), payload])
+}
+const readFrame = (frame) => {
+  const mask = frame.subarray(2, 6)
+  return Buffer.from(frame.subarray(6, 6 + (frame[1] & 0x7f)).map((byte, index) => byte ^ mask[index % 4])).toString()
+}
+
+/** 假的 OpenAI。active 是還在計費的 session，peak 是同時最多幾條。 */
+function fakeOpenAI(answer, { sideband = 'ok', hangup = 200, gate } = {}) {
+  const upstream = { sideband, hangup, requests: [], active: new Set(), peak: 0, attached: [], hangups: [], sockets: new Map() }
+  upstream.finish = (id, reason) => {
+    upstream.active.delete(id)
+    upstream.sockets.get(id)?.end(textFrame({ type: 'session.closed', reason }))
+  }
+  const server = http.createServer(async (request, response) => {
     let body = ''
     for await (const chunk of request) body += chunk
-    requests.push({ url: request.url, authorization: request.headers.authorization, body: JSON.parse(body) })
-    response.writeHead(answer.status).end(JSON.stringify(answer.body))
+    const hung = request.url.match(/\/live\/sessions\/(.+)\/hangup$/)?.[1]
+    if (hung) {
+      upstream.hangups.push({ id: hung, authorization: request.headers.authorization })
+      if (upstream.hangup === 200) upstream.finish(hung, 'close_requested')
+      return response.writeHead(upstream.hangup).end()
+    }
+    upstream.requests.push({ url: request.url, authorization: request.headers.authorization, body: JSON.parse(body) })
+    await gate
+    const result = structuredClone(answer.body)
+    if (result.session) {
+      result.session.id = `live_${upstream.requests.length}`
+      upstream.active.add(result.session.id)
+      upstream.peak = Math.max(upstream.peak, upstream.active.size)
+    }
+    response.writeHead(answer.status).end(JSON.stringify(result))
   })
+  server.on('upgrade', (request, socket) => {
+    socket.on('error', () => {})
+    const id = request.url.match(/^\/v1\/live\/sessions\/(.+)\/attach$/)?.[1]
+    if (upstream.sideband === 'refuse' || !upstream.active.has(id)) return socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')
+    upstream.attached.push({ id, authorization: request.headers.authorization })
+    upstream.sockets.set(id, socket)
+    const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+    socket.on('data', (frame) => {
+      if ((frame[0] & 0x0f) === 8) return socket.end()
+      if (upstream.sideband === 'ok' && JSON.parse(readFrame(frame)).type === 'session.close') upstream.finish(id, 'close_requested')
+    })
+  })
+  server.on('close', () => upstream.sockets.forEach((socket) => socket.destroy()))
+  return { server, upstream }
+}
+
+const until = async (check, what) => {
+  for (let tries = 0; !check(); tries += 1) {
+    assert.ok(tries < 200, `timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
+async function startCoach(t, answer, { baseSuffix = '/v1', key = 'test-key', coachOptions = {}, openai: behaviour } = {}) {
+  const { server: openai, upstream } = fakeOpenAI(answer, behaviour)
+  const { requests } = upstream
   const baseUrl = `${await listen(t, openai)}${baseSuffix}`
   const origin = await listen(
     t,
-    createCoach({ dir: await mkdtemp(join(tmpdir(), 'coach-')), live: { key, baseUrl }, ...coachOptions }),
+    createCoach({ dir: await mkdtemp(join(tmpdir(), 'coach-')), live: { key, baseUrl }, closeTiming: { attempts: 2, waitMs: 100, retryMs: 5 }, ...coachOptions }),
   )
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: 'POST', headers: { origin }, body: JSON.stringify(body) })
@@ -39,6 +95,7 @@ async function startCoach(t, answer, { baseSuffix = '/v1', key = 'test-key', coa
     openai,
     origin,
     requests,
+    upstream,
     post,
     begin,
     session: session.body,
@@ -129,29 +186,178 @@ test('同一 session 只能 connect 一次（409），全域同時只准 1 條 l
   assert.equal(requests.length, 2)
 })
 
-test('伺服器端時長上限到期時，主動透過 SSE 推送 expire 並釋放全域連線', async (t) => {
-  const { origin, requests, begin, offer, session } = await startCoach(
-    t,
-    {
-      status: 201,
-      body: { session: { id: 'live_123' }, transport: { type: 'webrtc', sdp: 'answer-sdp' } },
-    },
-    { coachOptions: { maxLiveMs: 80 } },
-  )
+const STARTED = { status: 201, body: { session: { id: 'live_1' }, transport: { type: 'webrtc', sdp: 'answer-sdp' } } }
 
+test('時長上限到期時由伺服器結束 OpenAI 的 session，瀏覽器沒反應也一樣，而且不會兩條同時計費', async (t) => {
+  const { origin, upstream, begin, offer, session } = await startCoach(t, STARTED, { coachOptions: { maxLiveMs: 80 } })
   assert.equal((await offer('offer-sdp')).status, 200)
+  assert.deepEqual([...upstream.active], ['live_1'])
 
-  // 訂閱 SSE，等待伺服器端主動推送 expire 事件
-  const sseRes = await fetch(`${origin}/api/sessions/${session.id}/events`)
-  assert.equal(sseRes.status, 200)
-  const sseText = await sseRes.text()
-  assert.match(sseText, /event: expire/)
-  assert.match(sseText, /server_time_limit/)
+  // 只聽 SSE，不送 /close 也不送 /finish
+  const events = await (await fetch(`${origin}/api/sessions/${session.id}/events`)).text()
+  assert.match(events, /event: expire\ndata: {"reason":"server_time_limit"}/)
+  await until(() => upstream.active.size === 0, 'the server to end the OpenAI session')
+  assert.deepEqual(upstream.attached, [{ id: 'live_1', authorization: 'Bearer test-key' }])
 
-  // 到期後全域鎖已釋放，新場次可以直接 connect
   const next = (await begin()).body
   assert.equal((await offer('offer-next', next.id)).status, 200)
-  assert.equal(requests.length, 2)
+  assert.equal(upstream.peak, 1)
+})
+
+test('/close 與 /finish 也由伺服器結束 OpenAI 的 session，接著的新場次等它結束才開', async (t) => {
+  const { upstream, begin, offer, post, session } = await startCoach(t, STARTED)
+  let id = session.id
+  for (const [action, body] of [['close', {}], ['finish', { turns: [] }]]) {
+    assert.equal((await offer('offer-sdp', id)).status, 200)
+    await post(`/api/sessions/${id}/${action}`, body)
+    id = (await begin()).body.id
+  }
+  assert.equal((await offer('offer-sdp', id)).status, 200)
+  assert.deepEqual([...upstream.active], ['live_3'])
+  assert.equal(upstream.peak, 1)
+})
+
+test('還在等 OpenAI 回應時就關頁，session 一開好就由伺服器結束', async (t) => {
+  const { promise: gate, resolve: openGate } = Promise.withResolvers()
+  const { upstream, requests, offer, post, session } = await startCoach(t, STARTED, { openai: { gate } })
+  const offering = offer('offer-sdp')
+  await until(() => requests.length === 1, 'the offer to reach OpenAI')
+  await post(`/api/sessions/${session.id}/close`, {})
+  openGate()
+  assert.equal((await offering).status, 409)
+  await until(() => upstream.attached.length && upstream.active.size === 0, 'the server to end the OpenAI session')
+})
+
+test('OpenAI 自己結束 session 時，沒有瀏覽器通知也會放鎖', async (t) => {
+  const { upstream, begin, offer } = await startCoach(t, STARTED)
+  await offer('offer-sdp')
+  await until(() => upstream.sockets.has('live_1'), 'the sideband')
+  upstream.finish('live_1', 'remote_hangup')
+  const next = (await begin()).body
+  await until(() => upstream.sockets.get('live_1').destroyed, 'the sideband to close')
+  assert.equal((await offer('offer-next', next.id)).status, 200)
+  assert.deepEqual(upstream.hangups, [])
+})
+
+test('sideband 接不上或沒有回 session.closed 時改用 hangup', async (t) => {
+  for (const sideband of ['refuse', 'silent']) {
+    const { upstream, begin, offer, post, session } = await startCoach(t, STARTED, { openai: { sideband } })
+    await offer('offer-sdp')
+    await post(`/api/sessions/${session.id}/close`, {})
+    assert.equal((await offer('offer-next', (await begin()).body.id)).status, 200, sideband)
+    assert.deepEqual(upstream.hangups, [{ id: 'live_1', authorization: 'Bearer test-key' }])
+    assert.equal(upstream.peak, 1)
+  }
+})
+
+test('無法確認 OpenAI 已結束時維持鎖住，並在畫面與 log 說明；下一次開始會再試', async (t) => {
+  const log = t.mock.method(console, 'error', () => {})
+  const { origin, upstream, requests, begin, offer, post, session } = await startCoach(t, STARTED, {
+    openai: { sideband: 'refuse', hangup: 404 },
+  })
+  await offer('offer-sdp')
+  await post(`/api/sessions/${session.id}/close`, {})
+  const next = (await begin()).body
+  const blocked = await offer('offer-next', next.id)
+  assert.equal(blocked.status, 409)
+  assert.match(blocked.body.error, /may still be billing/)
+  assert.equal(requests.length, 1)
+  assert.match((await (await fetch(`${origin}/api/setup`)).json()).liveWarning, /may still be billing/)
+  assert.match(log.mock.calls[0].arguments[0], /may still be billing/)
+
+  upstream.hangup = 200
+  assert.equal((await offer('offer-next', next.id)).status, 200)
+  assert.equal(upstream.peak, 1)
+  assert.equal((await (await fetch(`${origin}/api/setup`)).json()).liveWarning, null)
+})
+
+test('sideband 曾接上又斷線，之後 OpenAI 說沒有這個 session，就當作已結束', async (t) => {
+  const { upstream, begin, offer, post, session } = await startCoach(t, STARTED, { openai: { hangup: 404 } })
+  await offer('offer-sdp')
+  await until(() => upstream.sockets.has('live_1'), 'the sideband')
+  upstream.active.clear()
+  upstream.sockets.get('live_1').destroy()
+  await post(`/api/sessions/${session.id}/close`, {})
+  assert.equal((await offer('offer-next', (await begin()).body.id)).status, 200)
+})
+
+test('瀏覽器已收到 session.closed 時直接放鎖，不再問 OpenAI', async (t) => {
+  const { upstream, begin, offer, post, session } = await startCoach(t, STARTED, { openai: { sideband: 'refuse', hangup: 500 } })
+  await offer('offer-sdp')
+  await post(`/api/sessions/${session.id}/close`, { ended: true })
+  assert.equal((await offer('offer-next', (await begin()).body.id)).status, 200)
+  assert.deepEqual(upstream.hangups, [])
+})
+
+/** 真的 adapter 接真的 coach server，只有 WebRTC 是假的。setRemote 決定收到 SDP answer 之後發生什麼事。 */
+function startBrowser(t, { origin, session }, setRemote) {
+  const realFetch = globalThis.fetch
+  const original = Object.fromEntries(
+    ['RTCPeerConnection', 'Audio', 'EventSource', 'addEventListener', 'removeEventListener'].map((name) => [name, globalThis[name]]),
+  )
+  const pagehide = new Set()
+  const closes = []
+  const channel = { readyState: 'open', send() {} }
+  class Peer {
+    iceGatheringState = 'complete'
+    localDescription = { sdp: 'offer-sdp' }
+    addTrack() {}
+    createDataChannel() {
+      return channel
+    }
+    async createOffer() {}
+    async setLocalDescription() {}
+    async setRemoteDescription() {
+      await setRemote({ channel, hide: () => pagehide.forEach((listener) => listener()) })
+    }
+    close() {}
+  }
+  Object.assign(globalThis, {
+    RTCPeerConnection: Peer,
+    Audio: class {},
+    EventSource: undefined,
+    addEventListener: (type, listener) => type === 'pagehide' && pagehide.add(listener),
+    removeEventListener: (type, listener) => pagehide.delete(listener),
+    fetch: (url, init) => {
+      if (String(url).startsWith('http')) return realFetch(url, init)
+      if (url.endsWith('/close')) closes.push(init)
+      return realFetch(origin + url, { ...init, headers: { origin } })
+    },
+  })
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [], getAudioTracks: () => [] }) },
+  })
+  t.after(() => Object.assign(globalThis, original, { fetch: realFetch }))
+  return { closes, pagehide, connecting: connect({ id: session.id }, { onTranscript() {}, onStatus() {}, onClosed() {} }) }
+}
+
+for (const [name, setRemote, message] of [
+  ['OpenAI 先送 error', ({ channel }) => channel.onmessage({ data: JSON.stringify({ type: 'error', error: { message: 'boom' } }) }), /boom/],
+  ['setRemoteDescription 出錯', () => Promise.reject(new Error('bad answer')), /bad answer/],
+  ['data channel 提早關', ({ channel }) => channel.onclose(), /closed before it started/],
+  ['關頁', ({ hide }) => hide(), /page was closed/],
+]) {
+  test(`/connect 成功後啟動失敗（${name}）：結束 OpenAI 的 session，馬上可以重試`, { timeout: 5_000 }, async (t) => {
+    const coach = await startCoach(t, STARTED)
+    const { connecting, closes, pagehide } = startBrowser(t, coach, setRemote)
+    await assert.rejects(connecting, message)
+    assert.deepEqual(closes.map(({ method, keepalive, body }) => ({ method, keepalive, body })), [{ method: 'POST', keepalive: true, body: '{"ended":false}' }])
+    assert.equal(pagehide.size, 0)
+
+    assert.equal((await coach.offer('offer-retry', (await coach.begin()).body.id)).status, 200)
+    assert.equal(coach.upstream.peak, 1)
+  })
+}
+
+test('20 秒沒收到 session.started 時也通知伺服器結束', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const starting = startVoice(t, { startEvent: { type: 'session.usage.updated' } })
+  const rejected = assert.rejects(starting, /did not start in time/)
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(20_000)
+  await rejected
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => url), ['/api/sessions/abc/connect', '/api/sessions/abc/close'])
 })
 
 async function startVoice(t, { startEvent = { type: 'session.started', session: { id: 'live_123' } } } = {}) {

@@ -30,19 +30,18 @@ async function api(path, body) {
 }
 
 async function openSetup() {
-  const { voice, billing, topics, levels, dueCount } = await api('/api/setup')
+  const { voice, billing, liveWarning, topics, levels, dueCount } = await api('/api/setup')
   $('#demo').hidden = voice !== 'mock'
   const liveNotice = $('#live-notice')
-  if (liveNotice) {
-    liveNotice.hidden = !billing
-    if (billing) {
-      const parts = [
-        el('strong', 'Paid live mode.'),
-        ` Voice uses OpenAI ${billing.model} (${billing.rate}); ${billing.notesModel} writes your notes.`,
-      ]
-      if (billing.baseUrl) parts.push(' Custom OPENAI_BASE_URL: ', el('code', billing.baseUrl))
-      liveNotice.replaceChildren(...parts)
-    }
+  liveNotice.hidden = !billing
+  if (billing) {
+    const parts = [
+      el('strong', 'Paid live mode.'),
+      ` Voice uses OpenAI ${billing.model} (${billing.rate}); ${billing.notesModel} writes your notes.`,
+    ]
+    if (billing.baseUrl) parts.push(' Custom OPENAI_BASE_URL: ', el('code', billing.baseUrl))
+    if (liveWarning) parts.push(' ', el('strong', liveWarning))
+    liveNotice.replaceChildren(...parts)
   }
   $('#topics').replaceChildren(
     $('#topics legend'),
@@ -100,7 +99,6 @@ async function startTalk() {
     ended = true
     clearInterval(timer)
     voice?.closeNow ? voice.closeNow() : voice?.stop?.()
-    fetch(`/api/sessions/${session.id}/close`, { method: 'POST', keepalive: true, body: '{}' }).catch(() => {})
   }
   const end = async (reason = '') => {
     if (ended) return

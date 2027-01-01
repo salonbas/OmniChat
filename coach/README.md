@@ -10,11 +10,11 @@ node coach/server.js
 
 Open http://localhost:4173 and allow the microphone. Headphones help: the partner stops when it hears you.
 
-By default this starts in **demo** mode (even if `OPENAI_API_KEY` is set): Robin reads a fixed script and your words are not recognized. Pass `--live` to use the paid voice and notes services.
+By default this starts in **demo** mode (even if `OPENAI_API_KEY` is set): Robin reads a fixed script and your words are not recognized. The old `--demo` flag has been removed; pass `--live` to use the paid voice and notes services.
 
 ## Talk for real
 
-1. Create an [OpenAI API key](https://platform.openai.com/api-keys) with a spending limit. The voice is `gpt-live-1.2`, $0.05 a minute, so a 10-minute conversation is about $0.55 with the wrap-up.
+1. Create an [OpenAI API key](https://platform.openai.com/api-keys) with a spending limit. The voice is `gpt-live-1.2` ([OpenAI pricing](https://developers.openai.com/api/docs/pricing#live-session-duration), verified 2027-01-01: $0.05/min audio, $0.07/min with video, $0.02/min standby), so a 10-minute audio conversation is about $0.55 with the wrap-up.
 2. Save it outside this repository, in `~/.config/omnichat/coach.env`:
    ```
    OPENAI_API_KEY=sk-...
@@ -25,7 +25,9 @@ By default this starts in **demo** mode (even if `OPENAI_API_KEY` is set): Robin
 
 `OPENAI_BASE_URL` is read from the same two places when `--live` is enabled. When it is set, the coach sends your API key and starts the conversation there instead of at `https://api.openai.com/v1`, and shows the custom URL in the top banner. If you set it for another tool, start the coach with `env -u OPENAI_BASE_URL node coach/server.js --live`.
 
-In `--live` mode, the server allows only one active live connection at a time, lets each session connect once, and enforces a server-side session time limit.
+In `--live` mode only one conversation can run at a time. The server keeps its own connection to it, and ends it at OpenAI when you finish, close the page, or reach the time limit (the length you chose plus 30 seconds). A new conversation starts only after OpenAI confirms that the last one ended. If OpenAI does not confirm, the page says so, because it may still be billing: close every other coach tab and try again, and restart the coach if that does not help.
+
+Stopping or restarting the server does not end a conversation in an open tab. It goes on until that tab's own timer finishes, so close the tab too.
 
 > The voice has been tested with the documented message format and a local stand-in, not with the real OpenAI service.
 
@@ -62,7 +64,7 @@ The browser only allows the microphone on `localhost`. To use a coach that runs 
 
 ## Another voice service
 
-A voice is one file in `public/voices/` that exports `connect(session, { onTranscript, onStatus, onClosed })` and returns `{ steer(phase), stop() }`. Call `onClosed(reason)` when the service ends the conversation: the page shows the reason above the notes. [mock.js](public/voices/mock.js) is the smallest example, [openai-live.js](public/voices/openai-live.js) is a real one.
+A voice is one file in `public/voices/` that exports `connect(session, { onTranscript, onStatus, onClosed })` and returns `{ steer(phase), stop() }`. Call `onClosed(reason)` when the service ends the conversation: the page shows the reason above the notes. A voice that starts a paid session through `/connect` must also POST to `/api/sessions/ID/close` whenever it stops, including when it fails to start. [mock.js](public/voices/mock.js) is the smallest example, [openai-live.js](public/voices/openai-live.js) is a real one.
 
 ## Tests
 

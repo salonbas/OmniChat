@@ -7,7 +7,7 @@ import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
 import { NOTES_MODEL, renderNote, writeNotes } from './lib/notes.js'
-import { DEFAULT_BASE_URL, LIVE_MODEL, LIVE_RATE, openLiveSession, redactKey } from './lib/openai-live.js'
+import { DEFAULT_BASE_URL, LIVE_MODEL, LIVE_RATE, openLiveSession, redactKey, superviseLiveSession } from './lib/openai-live.js'
 import { LEVELS, buildPlan } from './lib/plan.js'
 import { pickDue, reschedule } from './lib/recycle.js'
 import { openStore } from './lib/store.js'
@@ -19,6 +19,8 @@ const BODY_LIMIT = 1_000_000
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000
 const MAX_SESSIONS = 50
 const DEFAULT_LIVE_GRACE_MS = 30_000
+const UNCONFIRMED_END =
+  'OpenAI did not confirm that the last conversation ended, so it may still be billing. Close every other coach tab and try again. If this stays, restart the coach.'
 
 const customBaseUrlOf = (baseUrl) => {
   const normalized = (baseUrl || '').replace(/\/+$/, '')
@@ -73,11 +75,11 @@ export function createCoach({
   now = () => new Date(),
   liveGraceMs = DEFAULT_LIVE_GRACE_MS,
   maxLiveMs,
+  closeTiming,
 }) {
   const voice = live ? 'openai-live' : 'mock'
   const billing = live
     ? {
-        mode: 'paid',
         model: LIVE_MODEL,
         rate: LIVE_RATE,
         notesModel: NOTES_MODEL,
@@ -96,45 +98,53 @@ export function createCoach({
     return run
   }
 
-  function releaseLive(id) {
-    if (activeLive?.id === id) {
-      clearTimeout(activeLive.timer)
-      activeLive = null
-    }
-    const session = sessions.get(id)
-    if (!session) return
-    for (const stream of session.streams) stream.end()
-    session.streams.clear()
+  function freeLive(current) {
+    clearTimeout(current.timer)
+    if (activeLive === current) activeLive = null
   }
 
-  function expireLive(id) {
-    if (activeLive?.id === id) {
-      clearTimeout(activeLive.timer)
-      activeLive = null
+  // 上游確認結束才放鎖，否則新的一場會跟還在計費的舊場重疊。所有收尾都走這裡，失敗後再呼叫就是重試。
+  function endLive(current) {
+    clearTimeout(current.timer)
+    const end = async (upstream) => {
+      current.unconfirmed = !(await upstream.end())
+      if (current.unconfirmed) console.error(UNCONFIRMED_END)
     }
-    const session = sessions.get(id)
-    if (!session || session.liveExpired) return
-    session.liveExpired = true
-    const payload = `event: expire\ndata: ${JSON.stringify({ reason: 'server_time_limit' })}\n\n`
+    current.ending ??= current.upstream.then(end, () => {}).finally(() => (current.ending = null))
+    return current.ending
+  }
+
+  function closeStreams(session, payload) {
     for (const stream of session.streams) {
-      stream.write(payload)
+      if (payload) stream.write(payload)
       stream.end()
     }
     session.streams.clear()
+  }
+
+  function closeLive(id) {
+    closeStreams(sessions.get(id))
+    if (activeLive?.id === id) endLive(activeLive)
+  }
+
+  function expireLive(current) {
+    current.session.liveExpired = true
+    closeStreams(current.session, `event: expire\ndata: ${JSON.stringify({ reason: 'server_time_limit' })}\n\n`)
+    endLive(current)
   }
 
   function pruneSessions() {
     const cutoff = now().getTime() - SESSION_TTL_MS
     for (const [id, session] of sessions) {
       if (!session.settling && activeLive?.id !== id && session.startedAt.getTime() <= cutoff) {
-        releaseLive(id)
+        closeStreams(session)
         sessions.delete(id)
       }
     }
     for (const [id, session] of sessions) {
       if (sessions.size < MAX_SESSIONS) break
       if (!session.settling && activeLive?.id !== id) {
-        releaseLive(id)
+        closeStreams(session)
         sessions.delete(id)
       }
     }
@@ -146,6 +156,7 @@ export function createCoach({
       return {
         voice,
         billing,
+        liveWarning: activeLive?.unconfirmed ? UNCONFIRMED_END : null,
         topics: topics.map(({ id, title, goal }) => ({ id, title, goal })),
         levels: Object.keys(LEVELS),
         dueCount: pickDue(items, now()).length,
@@ -181,32 +192,41 @@ export function createCoach({
       if (!live) throw new HttpError(409, 'No API key is set')
       if (typeof sdp !== 'string' || !sdp.trim()) throw new HttpError(400, 'An SDP offer is required')
       const session = sessions.get(id)
+      // 上一場還在收尾就等它；上次沒確認結束就再試一次。
+      if (activeLive?.ending || activeLive?.unconfirmed) await endLive(activeLive)
       if (session.connected) throw new HttpError(409, 'This session has already been connected.')
-      if (activeLive) throw new HttpError(409, 'Another live voice session is already active.')
+      if (activeLive) throw new HttpError(409, activeLive.unconfirmed ? UNCONFIRMED_END : 'Another live voice session is already active.')
 
       // 同步佔住單場與全域鎖，防止併發 /connect 同時建立多條計費連線。
       session.connected = true
-      activeLive = { id, timer: null }
+      const current = { id, session, timer: null, ending: null, unconfirmed: false }
+      activeLive = current
+      const opening = openLiveSession({ ...live, plan: session.plan, sdp })
+      current.upstream = opening.then((opened) =>
+        superviseLiveSession({ ...live, id: opened.id, timing: closeTiming, onEnded: () => freeLive(current) }),
+      )
       try {
-        const answer = await openLiveSession({ ...live, plan: session.plan, sdp })
-        if (activeLive?.id !== id) throw new HttpError(409, 'This session was closed while connecting.')
-        activeLive.timer = setTimeout(() => expireLive(id), session.maxDurationMs)
-        activeLive.timer.unref?.()
-        return { sdp: answer }
+        const [answer] = await Promise.all([opening, current.upstream])
+        if (current.ending || activeLive !== current) throw new HttpError(409, 'This session was closed while connecting.')
+        current.timer = setTimeout(() => expireLive(current), session.maxDurationMs)
+        current.timer.unref?.()
+        return { sdp: answer.sdp }
       } catch (error) {
-        releaseLive(id)
         if (error instanceof HttpError) throw error
+        freeLive(current)
         throw new HttpError(502, redactKey(error.message, live.key))
       }
     },
 
-    async 'POST /api/sessions/:id/close'(_body, id) {
-      releaseLive(id)
+    // ended 表示瀏覽器已經收到 session.closed，不用再向上游確認。
+    async 'POST /api/sessions/:id/close'({ ended }, id) {
+      if (ended === true && activeLive?.id === id) activeLive.upstream.then((upstream) => upstream.markEnded(), () => {})
+      closeLive(id)
       return { ok: true }
     },
 
     async 'POST /api/sessions/:id/finish'({ turns: rawTurns }, id) {
-      releaseLive(id)
+      closeLive(id)
       const turns = readTurns(rawTurns)
       if (!turns.some((turn) => turn.role === 'user')) throw new HttpError(422, 'You did not say anything, so there is nothing to note.')
 
@@ -302,14 +322,12 @@ export function createCoach({
 
   server.on('close', () => {
     if (activeLive) {
-      clearTimeout(activeLive.timer)
-      activeLive = null
+      activeLive.upstream.then((upstream) => upstream.detach(), () => {})
+      freeLive(activeLive)
     }
-    for (const session of sessions.values()) {
-      for (const stream of session.streams) stream.end()
-      session.streams.clear()
-    }
+    for (const session of sessions.values()) closeStreams(session)
   })
+  server.billing = billing
 
   return server
 }
@@ -338,12 +356,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
   // 示範台詞產生的回收項目另外放，不能混進真的練習紀錄。
   const dir = live ? values.dir : join(values.dir, 'demo')
-  const customBaseUrl = live ? customBaseUrlOf(baseUrl) : null
   const server = createCoach({ dir, topicsDir: values.topics, live, explainIn: values['explain-in'] })
   server.listen(Number(values.port), '127.0.0.1', () => {
     const { port } = server.address()
-    const mode = live
-      ? ` (LIVE — ${LIVE_RATE} OpenAI ${LIVE_MODEL} + Claude notes${customBaseUrl ? `, base URL: ${customBaseUrl}` : ''})`
+    const info = server.billing
+    const mode = info
+      ? ` (LIVE — ${info.rate} OpenAI ${info.model} + Claude notes${info.baseUrl ? `, base URL: ${info.baseUrl}` : ''})`
       : ' (demo)'
     console.log(`Open http://localhost:${port}${mode}`)
   })
