@@ -271,6 +271,24 @@ test('無法確認 OpenAI 已結束時維持鎖住，並在畫面與 log 說明�
   assert.equal((await (await fetch(`${origin}/api/setup`)).json()).liveWarning, null)
 })
 
+test('sideband 還開著時 hangup 回 404 不算結束', async (t) => {
+  t.mock.method(console, 'error', () => {})
+  const { upstream, begin, offer, post, session } = await startCoach(t, STARTED, { openai: { sideband: 'silent', hangup: 404 } })
+  await offer('offer-sdp')
+  await until(() => upstream.sockets.has('live_1'), 'the sideband')
+  await post(`/api/sessions/${session.id}/close`, {})
+  assert.equal((await offer('offer-next', (await begin()).body.id)).status, 409)
+  assert.equal(upstream.peak, 1)
+})
+
+test('關分頁的 /close 比 /connect 先到時，不會再開出沒人用的 session', async (t) => {
+  const { requests, begin, offer, post, session } = await startCoach(t, STARTED)
+  await post(`/api/sessions/${session.id}/close`, {})
+  assert.equal((await offer('offer-sdp')).status, 409)
+  assert.equal(requests.length, 0)
+  assert.equal((await offer('offer-next', (await begin()).body.id)).status, 200)
+})
+
 test('sideband 曾接上又斷線，之後 OpenAI 說沒有這個 session，就當作已結束', async (t) => {
   const { upstream, begin, offer, post, session } = await startCoach(t, STARTED, { openai: { hangup: 404 } })
   await offer('offer-sdp')

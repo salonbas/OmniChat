@@ -98,8 +98,8 @@ export function superviseLiveSession({ key, baseUrl, id, onEnded, timing = CLOSE
   }
   const hangUp = async () => {
     const response = await fetch(`${url}/hangup`, { method: 'POST', headers, signal: AbortSignal.timeout(timing.waitMs) }).catch(() => undefined)
-    // 曾經接上過才把 404 當成已經結束；否則可能只是自訂 base URL 沒有這個端點。
-    if (response?.ok || (response?.status === 404 && wasAttached)) markEnded()
+    // 曾經接上、現在接不上，才把 404 當成已經結束；否則可能只是這個端點不支援 WebRTC 或自訂 base URL 沒有它。
+    if (response?.ok || (response?.status === 404 && wasAttached && !socket)) markEnded()
   }
 
   let attaching = attach()

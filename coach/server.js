@@ -123,7 +123,10 @@ export function createCoach({
   }
 
   function closeLive(id) {
-    closeStreams(sessions.get(id))
+    const session = sessions.get(id)
+    // 關分頁時 /close 可能比 /connect 先到，之後才到的 /connect 不能再開一條沒人用的 session。
+    session.connected = true
+    closeStreams(session)
     if (activeLive?.id === id) endLive(activeLive)
   }
 
@@ -194,7 +197,7 @@ export function createCoach({
       const session = sessions.get(id)
       // 上一場還在收尾就等它；上次沒確認結束就再試一次。
       if (activeLive?.ending || activeLive?.unconfirmed) await endLive(activeLive)
-      if (session.connected) throw new HttpError(409, 'This session has already been connected.')
+      if (session.connected) throw new HttpError(409, 'This session has already been connected or closed.')
       if (activeLive) throw new HttpError(409, activeLive.unconfirmed ? UNCONFIRMED_END : 'Another live voice session is already active.')
 
       // 同步佔住單場與全域鎖，防止併發 /connect 同時建立多條計費連線。

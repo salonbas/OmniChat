@@ -29,6 +29,8 @@ In `--live` mode only one conversation can run at a time. The server keeps its o
 
 Stopping or restarting the server does not end a conversation in an open tab. It goes on until that tab's own timer finishes, so close the tab too.
 
+If OpenAI takes more than 20 seconds to start a conversation, the coach gives up without learning its ID, so it cannot end that one. The page never joins it, but check your OpenAI usage if this happens often.
+
 > The voice has been tested with the documented message format and a local stand-in, not with the real OpenAI service.
 
 Your voice goes to OpenAI while you talk, and the transcript goes to Claude for the notes. The key stays in the local server and is never sent to the browser.
