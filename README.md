@@ -111,7 +111,8 @@ CID=$(omni --new "hi" 2>&1 >/dev/null | grep conv: | cut -d: -f2)  # capture con
 `coach/` is a separate page for practicing spoken English. It runs on any computer with Node 22 and Chrome. See [coach/README.md](coach/README.md).
 
 ```bash
-node coach/server.js
+node coach/server.js          # demo mode (no API calls)
+node coach/server.js --live   # paid mode (requires OPENAI_API_KEY + claude CLI)
 ```
 
 ## Configuration

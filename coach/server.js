@@ -6,8 +6,8 @@ import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, parseEnv } from 'node:util'
-import { renderNote, writeNotes } from './lib/notes.js'
-import { openLiveSession } from './lib/openai-live.js'
+import { NOTES_MODEL, renderNote, writeNotes } from './lib/notes.js'
+import { DEFAULT_BASE_URL, LIVE_MODEL, LIVE_RATE, openLiveSession, redactKey, superviseLiveSession } from './lib/openai-live.js'
 import { LEVELS, buildPlan } from './lib/plan.js'
 import { pickDue, reschedule } from './lib/recycle.js'
 import { openStore } from './lib/store.js'
@@ -18,6 +18,14 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css
 const BODY_LIMIT = 1_000_000
 const SESSION_TTL_MS = 2 * 60 * 60 * 1000
 const MAX_SESSIONS = 50
+const DEFAULT_LIVE_GRACE_MS = 30_000
+const UNCONFIRMED_END =
+  'OpenAI did not confirm that the last conversation ended, so it may still be billing. Close every other coach tab and try again. If this stays, restart the coach.'
+
+const customBaseUrlOf = (baseUrl) => {
+  const normalized = (baseUrl || '').replace(/\/+$/, '')
+  return normalized && normalized !== DEFAULT_BASE_URL ? normalized : null
+}
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -58,10 +66,29 @@ const readTurns = (turns) => {
 }
 
 /** live 是 { key, baseUrl }。沒給就用示範語音。 */
-export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : 'demo', explainIn, now = () => new Date() }) {
+export function createCoach({
+  dir,
+  topicsDir,
+  live,
+  writer = live ? 'claude' : 'demo',
+  explainIn,
+  now = () => new Date(),
+  liveGraceMs = DEFAULT_LIVE_GRACE_MS,
+  maxLiveMs,
+  closeTiming,
+}) {
   const voice = live ? 'openai-live' : 'mock'
+  const billing = live
+    ? {
+        model: LIVE_MODEL,
+        rate: LIVE_RATE,
+        notesModel: NOTES_MODEL,
+        baseUrl: customBaseUrlOf(live.baseUrl),
+      }
+    : null
   const store = openStore(dir)
   const sessions = new Map()
+  let activeLive = null
   let recycleQueue = Promise.resolve()
 
   // 序列化 recycle.json 的讀改寫，避免跨場次同時結算互相覆寫。
@@ -71,14 +98,58 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
     return run
   }
 
+  function freeLive(current) {
+    clearTimeout(current.timer)
+    if (activeLive === current) activeLive = null
+  }
+
+  // 上游確認結束才放鎖，否則新的一場會跟還在計費的舊場重疊。所有收尾都走這裡，失敗後再呼叫就是重試。
+  function endLive(current) {
+    clearTimeout(current.timer)
+    const end = async (upstream) => {
+      current.unconfirmed = !(await upstream.end())
+      if (current.unconfirmed) console.error(UNCONFIRMED_END)
+    }
+    current.ending ??= current.upstream.then(end, () => {}).finally(() => (current.ending = null))
+    return current.ending
+  }
+
+  function closeStreams(session, payload) {
+    for (const stream of session.streams) {
+      if (payload) stream.write(payload)
+      stream.end()
+    }
+    session.streams.clear()
+  }
+
+  function closeLive(id) {
+    const session = sessions.get(id)
+    // 關分頁時 /close 可能比 /connect 先到，之後才到的 /connect 不能再開一條沒人用的 session。
+    session.connected = true
+    closeStreams(session)
+    if (activeLive?.id === id) endLive(activeLive)
+  }
+
+  function expireLive(current) {
+    current.session.liveExpired = true
+    closeStreams(current.session, `event: expire\ndata: ${JSON.stringify({ reason: 'server_time_limit' })}\n\n`)
+    endLive(current)
+  }
+
   function pruneSessions() {
     const cutoff = now().getTime() - SESSION_TTL_MS
     for (const [id, session] of sessions) {
-      if (!session.settling && session.startedAt.getTime() <= cutoff) sessions.delete(id)
+      if (!session.settling && activeLive?.id !== id && session.startedAt.getTime() <= cutoff) {
+        closeStreams(session)
+        sessions.delete(id)
+      }
     }
     for (const [id, session] of sessions) {
       if (sessions.size < MAX_SESSIONS) break
-      if (!session.settling) sessions.delete(id)
+      if (!session.settling && activeLive?.id !== id) {
+        closeStreams(session)
+        sessions.delete(id)
+      }
     }
   }
 
@@ -87,6 +158,8 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
       const [topics, items] = await Promise.all([loadTopics(topicsDir), store.readItems()])
       return {
         voice,
+        billing,
+        liveWarning: activeLive?.unconfirmed ? UNCONFIRMED_END : null,
         topics: topics.map(({ id, title, goal }) => ({ id, title, goal })),
         levels: Object.keys(LEVELS),
         dueCount: pickDue(items, now()).length,
@@ -101,23 +174,62 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
 
       const asked = pickDue(await store.readItems(), now())
       const { phases, ...plan } = buildPlan({ topic, level, due: asked, minutes })
+      const plannedMs = Math.round(phases.reduce((sum, phase) => sum + phase.minutes, 0) * 60_000) + liveGraceMs
+      const maxDurationMs = typeof maxLiveMs === 'number' ? Math.min(plannedMs, maxLiveMs) : plannedMs
       pruneSessions()
       const id = randomUUID()
-      sessions.set(id, { topic, asked, plan, startedAt: now() })
+      sessions.set(id, {
+        topic,
+        asked,
+        plan,
+        startedAt: now(),
+        connected: false,
+        liveExpired: false,
+        maxDurationMs,
+        streams: new Set(),
+      })
       return { id, voice, topic: topic.title, goal: topic.goal, phases, asked }
     },
 
     async 'POST /api/sessions/:id/connect'({ sdp }, id) {
       if (!live) throw new HttpError(409, 'No API key is set')
       if (typeof sdp !== 'string' || !sdp.trim()) throw new HttpError(400, 'An SDP offer is required')
+      const session = sessions.get(id)
+      // 上一場還在收尾就等它；上次沒確認結束就再試一次。
+      if (activeLive?.ending || activeLive?.unconfirmed) await endLive(activeLive)
+      if (session.connected) throw new HttpError(409, 'This session has already been connected or closed.')
+      if (activeLive) throw new HttpError(409, activeLive.unconfirmed ? UNCONFIRMED_END : 'Another live voice session is already active.')
+
+      // 同步佔住單場與全域鎖，防止併發 /connect 同時建立多條計費連線。
+      session.connected = true
+      const current = { id, session, timer: null, ending: null, unconfirmed: false }
+      activeLive = current
+      const opening = openLiveSession({ ...live, plan: session.plan, sdp })
+      current.upstream = opening.then((opened) =>
+        superviseLiveSession({ ...live, id: opened.id, timing: closeTiming, onEnded: () => freeLive(current) }),
+      )
       try {
-        return { sdp: await openLiveSession({ ...live, plan: sessions.get(id).plan, sdp }) }
+        const [answer] = await Promise.all([opening, current.upstream])
+        if (current.ending || activeLive !== current) throw new HttpError(409, 'This session was closed while connecting.')
+        current.timer = setTimeout(() => expireLive(current), session.maxDurationMs)
+        current.timer.unref?.()
+        return { sdp: answer.sdp }
       } catch (error) {
-        throw new HttpError(502, error.message)
+        if (error instanceof HttpError) throw error
+        freeLive(current)
+        throw new HttpError(502, redactKey(error.message, live.key))
       }
     },
 
+    // ended 表示瀏覽器已經收到 session.closed，不用再向上游確認。
+    async 'POST /api/sessions/:id/close'({ ended }, id) {
+      if (ended === true && activeLive?.id === id) activeLive.upstream.then((upstream) => upstream.markEnded(), () => {})
+      closeLive(id)
+      return { ok: true }
+    },
+
     async 'POST /api/sessions/:id/finish'({ turns: rawTurns }, id) {
+      closeLive(id)
       const turns = readTurns(rawTurns)
       if (!turns.some((turn) => turn.role === 'user')) throw new HttpError(422, 'You did not say anything, so there is nothing to note.')
 
@@ -161,6 +273,23 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
     return route(body, id)
   }
 
+  function handleEvents(request, response, id) {
+    const session = sessions.get(id)
+    if (!session) throw new HttpError(404, 'This session is gone. Start a new one.')
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+    })
+    if (session.liveExpired) {
+      response.end(`event: expire\ndata: ${JSON.stringify({ reason: 'server_time_limit' })}\n\n`)
+      return
+    }
+    session.streams.add(response)
+    response.write(': connected\n\n')
+    request.on('close', () => session.streams.delete(response))
+  }
+
   // 只綁 127.0.0.1 擋不住使用者開的其他網頁：檢查 Host 防 DNS rebinding，檢查 Origin 防跨站送出。
   function assertLocal(request) {
     const host = request.headers.host ?? ''
@@ -168,7 +297,7 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
     if (request.method !== 'GET' && request.headers.origin !== `http://${host}`) throw new HttpError(403, 'Unexpected origin')
   }
 
-  return http.createServer(async (request, response) => {
+  const server = http.createServer(async (request, response) => {
     const reply = (status, type, body) => {
       response.writeHead(status, {
         'Content-Type': `${type}; charset=utf-8`,
@@ -180,16 +309,30 @@ export function createCoach({ dir, topicsDir, live, writer = live ? 'claude' : '
     try {
       assertLocal(request)
       const { pathname } = new URL(request.url, 'http://localhost')
+      const eventMatch = request.method === 'GET' ? pathname.match(/^\/api\/sessions\/([\w-]+)\/events$/) : null
+      if (eventMatch) return handleEvents(request, response, eventMatch[1])
       if (pathname.startsWith('/api/')) return reply(200, 'application/json', JSON.stringify(await handleApi(request, pathname)))
 
       const file = pathname === '/' ? 'index.html' : pathname.slice(1)
       if (!/^(\w[\w-]*\/)?\w[\w-]*\.(html|js|css)$/.test(file)) throw new HttpError(404, 'Not found')
       reply(200, MIME[extname(file)], await readPublic(file))
     } catch (error) {
-      if (!error.status) console.error(error)
-      reply(error.status ?? 500, 'application/json', JSON.stringify({ error: error.message }))
+      const safeMessage = redactKey(error.message ?? 'Internal server error', live?.key)
+      if (!error.status) console.error(safeMessage)
+      reply(error.status ?? 500, 'application/json', JSON.stringify({ error: safeMessage }))
     }
   })
+
+  server.on('close', () => {
+    if (activeLive) {
+      activeLive.upstream.then((upstream) => upstream.detach(), () => {})
+      freeLive(activeLive)
+    }
+    for (const session of sessions.values()) closeStreams(session)
+  })
+  server.billing = billing
+
+  return server
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -200,18 +343,29 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       dir: { type: 'string', default: join(home, 'coach') },
       topics: { type: 'string' },
       'explain-in': { type: 'string', default: 'Traditional Chinese' },
-      demo: { type: 'boolean', default: false },
+      live: { type: 'boolean', default: false },
     },
   })
   const keyFile = join(home, 'coach.env')
   const fileEnv = existsSync(keyFile) ? parseEnv(readFileSync(keyFile, 'utf8')) : {}
-  const key = process.env.OPENAI_API_KEY ?? fileEnv.OPENAI_API_KEY
-  const baseUrl = process.env.OPENAI_BASE_URL ?? fileEnv.OPENAI_BASE_URL
-  const live = key && !values.demo ? { key, baseUrl } : undefined
+  const key = process.env.OPENAI_API_KEY || fileEnv.OPENAI_API_KEY
+  const baseUrl = process.env.OPENAI_BASE_URL || fileEnv.OPENAI_BASE_URL
+
+  if (values.live && !key) {
+    console.error('OPENAI_API_KEY is required when using --live. Set it in the environment or ~/.config/omnichat/coach.env.')
+    process.exit(1)
+  }
+  const live = values.live ? { key, baseUrl } : undefined
 
   // 示範台詞產生的回收項目另外放，不能混進真的練習紀錄。
   const dir = live ? values.dir : join(values.dir, 'demo')
-  createCoach({ dir, topicsDir: values.topics, live, explainIn: values['explain-in'] }).listen(Number(values.port), '127.0.0.1', () =>
-    console.log(`Open http://localhost:${values.port}${live ? '' : ' (demo)'}`),
-  )
+  const server = createCoach({ dir, topicsDir: values.topics, live, explainIn: values['explain-in'] })
+  server.listen(Number(values.port), '127.0.0.1', () => {
+    const { port } = server.address()
+    const info = server.billing
+    const mode = info
+      ? ` (LIVE — ${info.rate} OpenAI ${info.model} + Claude notes${info.baseUrl ? `, base URL: ${info.baseUrl}` : ''})`
+      : ' (demo)'
+    console.log(`Open http://localhost:${port}${mode}`)
+  })
 }

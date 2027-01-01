@@ -12,6 +12,7 @@ const ENDED = {
   expired: 'OpenAI ended the conversation: it reached the time limit.',
   content: 'OpenAI ended the conversation: its safety filter stopped it.',
   connection_lost: 'The conversation ended early: the connection to OpenAI was lost.',
+  server_time_limit: 'The server ended the conversation: it reached the session time limit.',
 }
 
 function within(promise, ms, message) {
@@ -29,24 +30,33 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
   const closed = Promise.withResolvers()
   let isStarted = false
   let released = false
+  let connectRequested = false
   let quiet
   let disconnectTimer
+  let serverEvents
 
-  const release = () => {
+  // 每條收尾都會經過這裡，所以只在這裡通知伺服器；漏掉的話那邊會一直當作還在計費。
+  const release = ({ ended = false } = {}) => {
+    if (released) return
     released = true
     clearTimeout(quiet)
     clearTimeout(disconnectTimer)
+    serverEvents?.close()
+    serverEvents = undefined
     microphone.getTracks().forEach((track) => track.stop())
     peer.close()
     speaker.srcObject = null
+    if (connectRequested) {
+      fetch(`/api/sessions/${session.id}/close`, { method: 'POST', keepalive: true, body: JSON.stringify({ ended }) }).catch(() => {})
+    }
     closed.resolve()
   }
   const endedMessage = (reason) =>
     ENDED[reason] ?? (reason ? `OpenAI ended the conversation early (${reason}).` : 'OpenAI ended the conversation early.')
   // 沒收到 session.closed 就斷線時也要收尾，否則畫面會停在對話中。
-  const lost = (reason) => {
+  const lost = (reason, { ended } = {}) => {
     if (released) return
-    release()
+    release({ ended })
     if (isStarted) onClosed(endedMessage(reason))
     else started.reject(new Error('The voice connection closed before it started.'))
   }
@@ -89,7 +99,7 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
       isStarted = true
       started.resolve()
     } else if (event.type === 'session.closed') {
-      lost(event.reason)
+      lost(event.reason, { ended: true })
     } else if (event.type === 'session.delegation.created') {
       const delegationId = event.delegation?.id
       if (!delegationId) return
@@ -107,6 +117,16 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
     }
   }
 
+  // pagehide 時不能等 async 回覆，須同步送關閉事件並立刻釋放連線。
+  const closeNow = () => {
+    if (released) return
+    send({ type: 'session.close' })
+    release()
+    started.reject(new Error('The page was closed before the conversation started.'))
+  }
+  started.promise.catch(() => {})
+  globalThis.addEventListener?.('pagehide', closeNow)
+
   try {
     await peer.setLocalDescription(await peer.createOffer())
     const gathered = new Promise((resolve) => {
@@ -115,17 +135,35 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
       check()
     })
     await within(gathered, START_TIMEOUT_MS, 'The browser could not prepare the voice connection.')
+    if (released) await started.promise
+    connectRequested = true
     const response = await fetch(`/api/sessions/${session.id}/connect`, {
       method: 'POST',
       body: JSON.stringify({ sdp: peer.localDescription.sdp }),
     })
     const { sdp, error } = await response.json()
-    if (!response.ok) throw new Error(error)
+    if (!response.ok) {
+      connectRequested = false
+      throw new Error(error)
+    }
+    if (typeof EventSource === 'function') {
+      serverEvents = new EventSource(`/api/sessions/${session.id}/events`)
+      serverEvents.addEventListener('expire', (event) => {
+        let reason = 'server_time_limit'
+        try {
+          reason = JSON.parse(event.data)?.reason || reason
+        } catch {}
+        send({ type: 'session.close' })
+        lost(reason)
+      })
+    }
     await peer.setRemoteDescription({ type: 'answer', sdp })
     await within(started.promise, START_TIMEOUT_MS, 'The voice session did not start in time.')
   } catch (error) {
     release()
     throw error
+  } finally {
+    globalThis.removeEventListener?.('pagehide', closeNow)
   }
   onStatus('listening')
 
@@ -142,6 +180,7 @@ export async function connect(session, { onTranscript, onStatus, onClosed }) {
       await closed.promise
       clearTimeout(timer)
     },
+    closeNow,
     steer({ id, steer }) {
       send({ type: 'session.instructions.append', event_id: `phase_${id}`, delegation_id: null, content: steer })
     },

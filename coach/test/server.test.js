@@ -172,3 +172,74 @@ fi
   const targets = JSON.parse(await readFile(join(dir, 'recycle.json'), 'utf8')).map((item) => item.target).sort()
   assert.deepEqual(targets, ['alpha right', 'beta right'])
 })
+
+test('CLI 預設為示範模式（即使有 OPENAI_API_KEY），必須明確加 --live 才啟用付費模式', async (t) => {
+  const { spawn } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const serverFile = fileURLToPath(new URL('../server.js', import.meta.url))
+  const emptyHome = await tempDir()
+
+  const freePort = () =>
+    new Promise((resolve, reject) => {
+      const probe = http.createServer()
+      probe.once('error', reject)
+      probe.listen(0, '127.0.0.1', () => {
+        const { port } = probe.address()
+        probe.close(() => resolve(String(port)))
+      })
+    })
+
+  const runCli = (args, extraEnv) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [serverFile, ...args], {
+        env: { ...process.env, HOME: emptyHome, OPENAI_API_KEY: '', OPENAI_BASE_URL: '', ...extraEnv },
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.setEncoding('utf8')
+      child.stderr.setEncoding('utf8')
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk
+        const match = stdout.match(/Open (http:\/\/localhost:\d+)/)
+        if (match) resolve({ url: match[1], stdout, stderr, child })
+      })
+      child.stderr.on('data', (chunk) => (stderr += chunk))
+      child.on('error', reject)
+      child.on('exit', (code) => resolve({ code, stdout, stderr, child }))
+    })
+
+  // 1) 環境有 OPENAI_API_KEY 但未加 --live：必須維持示範模式
+  const demoRun = await runCli(['--port', await freePort(), '--dir', await tempDir()], { OPENAI_API_KEY: 'sk-should-stay-demo' })
+  t.after(() => demoRun.child.kill())
+  assert.ok(demoRun.url, `expected server URL, got exit=${demoRun.code} stderr=${demoRun.stderr}`)
+  assert.match(demoRun.stdout, /\(demo\)/)
+  const demoSetup = await (await fetch(`${demoRun.url}/api/setup`)).json()
+  assert.equal(demoSetup.voice, 'mock')
+  assert.equal(demoSetup.billing, null)
+  demoRun.child.kill()
+
+  // 2) 加 --live 但沒有 OPENAI_API_KEY：必須失敗退出
+  const missingKey = await runCli(['--live', '--port', await freePort(), '--dir', await tempDir()], { OPENAI_API_KEY: '' })
+  assert.notEqual(missingKey.code, 0)
+  assert.match(missingKey.stderr, /OPENAI_API_KEY/)
+
+  // 3) 加 --live 且有 OPENAI_API_KEY 與自訂 OPENAI_BASE_URL：啟用付費模式並在 /api/setup 回傳費率與自訂 baseUrl（不含 key）
+  const liveRun = await runCli(['--live', '--port', await freePort(), '--dir', await tempDir()], {
+    OPENAI_API_KEY: 'sk-live-secret-999',
+    OPENAI_BASE_URL: 'https://proxy.example/v1/',
+  })
+  t.after(() => liveRun.child.kill())
+  assert.ok(liveRun.url, `expected server URL, got exit=${liveRun.code} stderr=${liveRun.stderr}`)
+  assert.doesNotMatch(liveRun.stdout, /sk-live-secret-999/)
+  assert.match(liveRun.stdout, /LIVE/)
+  const liveSetup = await (await fetch(`${liveRun.url}/api/setup`)).json()
+  assert.equal(liveSetup.voice, 'openai-live')
+  assert.deepEqual(liveSetup.billing, {
+    model: 'gpt-live-1.2',
+    rate: '$0.05/min',
+    notesModel: 'claude-opus-5-6',
+    baseUrl: 'https://proxy.example/v1',
+  })
+  assert.doesNotMatch(JSON.stringify(liveSetup), /sk-live-secret-999/)
+  liveRun.child.kill()
+})
